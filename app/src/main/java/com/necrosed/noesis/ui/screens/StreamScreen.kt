@@ -38,6 +38,7 @@ import com.necrosed.noesis.ui.theme.*
 @Composable
 fun StreamScreen(viewModel: MainViewModel) {
     val entries       by viewModel.entries.collectAsStateWithLifecycle()
+    val totalCount    by viewModel.activeCount.collectAsStateWithLifecycle()
     val searchQuery   by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedEntry by viewModel.selectedEntry.collectAsStateWithLifecycle()
     val composition   by viewModel.selectedComposition.collectAsStateWithLifecycle()
@@ -68,14 +69,26 @@ fun StreamScreen(viewModel: MainViewModel) {
         return
     }
 
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // Load the next page when the last few items come into view
+    val nearEnd by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 8
+        }
+    }
+    LaunchedEffect(nearEnd, entries.size) { if (nearEnd) viewModel.loadMoreEntries() }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().noesisScanlines(),
         verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         item {
             NoesisSectionHeader(
                 title    = "ARCHIVE STREAM",
-                subtitle = "${entries.size} RECORDS"
+                subtitle = "$totalCount RECORDS"
             )
         }
 
@@ -96,7 +109,7 @@ fun StreamScreen(viewModel: MainViewModel) {
                 )
             }
         } else {
-            items(entries, key = { it.entryNumber }) { entry ->
+            items(entries, key = { it.entryNumber }, contentType = { "entry" }) { entry ->
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
                     EntryCard(
                         entry   = entry,

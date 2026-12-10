@@ -47,6 +47,9 @@ interface ConceptDao {
     @Query("SELECT * FROM concepts")
     suspend fun getAll(): List<ConceptEntity>
 
+    @Query("SELECT COUNT(*) FROM concepts")
+    suspend fun getCount(): Int
+
     @Query("SELECT * FROM concepts WHERE persistence_level != 'NONE' ORDER BY observation_count DESC")
     suspend fun getSignificant(): List<ConceptEntity>
 

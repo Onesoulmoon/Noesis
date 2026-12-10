@@ -105,7 +105,7 @@ class ConceptRepository(
         val active      = entryDao.getActiveCount()
         val unresolved  = entryDao.getUnresolvedCount()
         val persistent  = conceptDao.getPersistentCount()
-        val totalConcepts = conceptDao.getAll().size
+        val totalConcepts = conceptDao.getCount()
         val oldest      = entryDao.getOldestActive()?.createdAt
         return ArchiveStats(active, unresolved, persistent, totalConcepts, oldest, window)
     }

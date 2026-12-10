@@ -87,6 +87,23 @@ interface EntryDao {
     """)
     fun searchEntries(query: String): Flow<List<EntryEntity>>
 
+    // Incremental loading: only the newest [limit] rows are held in memory.
+    @Query("SELECT * FROM entries WHERE status = 'ACTIVE' ORDER BY created_at DESC LIMIT :limit")
+    fun streamActiveLimited(limit: Int): Flow<List<EntryEntity>>
+
+    @Query("""
+        SELECT * FROM entries
+        WHERE status = 'ACTIVE'
+        AND (content LIKE '%' || :query || '%')
+        ORDER BY created_at DESC
+        LIMIT :limit
+    """)
+    fun searchEntriesLimited(query: String, limit: Int): Flow<List<EntryEntity>>
+
+    // Cheap reactive counter: re-emits only when the count changes, not on every row edit.
+    @Query("SELECT COUNT(*) FROM entries WHERE status = 'ACTIVE'")
+    fun observeActiveCount(): Flow<Int>
+
     // Entries referencing a concept (via relations)
     @Query("""
         SELECT e.* FROM entries e

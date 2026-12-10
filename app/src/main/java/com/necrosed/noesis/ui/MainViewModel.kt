@@ -26,6 +26,8 @@ import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    private companion object { const val PAGE_SIZE = 60 }
+
     private val db: NoesisDatabase by lazy {
         NoesisDatabase.getInstance(application)
     }
@@ -66,13 +68,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    val entries: StateFlow<List<Entry>> = _searchQuery
-        .debounce(200)
-        .flatMapLatest { q ->
-            if (q.isBlank()) entryRepo.observeStream()
-            else entryRepo.searchStream(q)
+    // Incremental loading: start with one page, grow when the user nears the end of the list.
+    private val _streamLimit = MutableStateFlow(PAGE_SIZE)
+
+    @OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val entries: StateFlow<List<Entry>> = combine(_searchQuery.debounce(200), _streamLimit) { q, limit -> q to limit }
+        .distinctUntilChanged()
+        .flatMapLatest { (q, limit) ->
+            if (q.isBlank()) entryRepo.observeStream(limit)
+            else entryRepo.searchStream(q, limit)
         }
+        .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Total active entries (independent of how many pages are loaded). */
+    val activeCount: StateFlow<Int> = entryRepo.observeActiveCount()
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    fun loadMoreEntries() {
+        if (_streamLimit.value <= entries.value.size) _streamLimit.value += PAGE_SIZE
+    }
 
     // Recent entries for home screen preview (last 5)
     val recentEntries: StateFlow<List<Entry>> = entries
@@ -114,14 +130,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── ARCHIVE MATURITY ───────────────────────────────────────
 
-    val archiveMaturity: StateFlow<ArchiveMaturity> = entries
-        .map { list ->
+    val archiveMaturity: StateFlow<ArchiveMaturity> = activeCount
+        .map { n ->
             when {
-                list.size >= 30 -> ArchiveMaturity.MATURE
-                list.size >= 10 -> ArchiveMaturity.DEVELOPING
-                else            -> ArchiveMaturity.NASCENT
+                n >= 30 -> ArchiveMaturity.MATURE
+                n >= 10 -> ArchiveMaturity.DEVELOPING
+                else    -> ArchiveMaturity.NASCENT
             }
         }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ArchiveMaturity.NASCENT)
 
     // ─── CONCEPT DETAIL ─────────────────────────────────────────
@@ -161,10 +178,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun observeStats() {
-        viewModelScope.launch {
-            entries.collect { _ ->
-                _stats.value = conceptRepo.getStats(_window.value)
-            }
+        // Recompute only when the entry count or window changes — not on every row emission.
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(activeCount, _window) { _, w -> w }
+                .collectLatest { w -> _stats.value = conceptRepo.getStats(w) }
         }
     }
 
@@ -324,10 +341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ─── WINDOW ─────────────────────────────────────────────────
 
     fun setWindow(w: AnalysisWindow) {
-        _window.value = w
-        viewModelScope.launch(Dispatchers.IO) {
-            _stats.value = conceptRepo.getStats(w)
-        }
+        _window.value = w // observeStats() reacts to this
     }
 }
 

@@ -237,6 +237,18 @@ class EntryRepository(
             entities.map { it.toDomain(emptyList()) }
         }
 
+    fun observeStream(limit: Int): Flow<List<Entry>> =
+        entryDao.streamActiveLimited(limit).map { entities ->
+            entities.map { it.toDomain(emptyList()) }
+        }
+
+    fun searchStream(query: String, limit: Int): Flow<List<Entry>> =
+        entryDao.searchEntriesLimited(query, limit).map { entities ->
+            entities.map { it.toDomain(emptyList()) }
+        }
+
+    fun observeActiveCount(): Flow<Int> = entryDao.observeActiveCount()
+
     fun searchStream(query: String): Flow<List<Entry>> =
         entryDao.searchEntries(query).map { entities ->
             entities.map { it.toDomain(emptyList()) }

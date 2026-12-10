@@ -22,7 +22,9 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["entry_number"], unique = true),
         Index(value = ["created_at"]),
-        Index(value = ["status"])
+        Index(value = ["status"]),
+        // Serves "WHERE status = 'ACTIVE' ORDER BY created_at DESC" without a sort step
+        Index(value = ["status", "created_at"])
     ]
 )
 data class EntryEntity(
