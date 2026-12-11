@@ -26,6 +26,7 @@ import com.necrosed.noesis.data.model.Revision
 import com.necrosed.noesis.data.model.ConceptLink
 import com.necrosed.noesis.ui.MainViewModel
 import com.necrosed.noesis.ui.CompositionStatus
+import com.necrosed.noesis.ui.entryNumberOrNull
 import com.necrosed.noesis.ui.ModelStatus
 import com.necrosed.noesis.ui.components.*
 import com.necrosed.noesis.ui.theme.*
@@ -54,13 +55,19 @@ fun StreamScreen(viewModel: MainViewModel) {
             entry     = selectedEntry!!,
             revisions = viewModel.selectedEntryRevisions.collectAsStateWithLifecycle().value,
             composition = composition,
-            compositionStatus = compositionStatus,
+            // The status is global; only show it on the entry it belongs to.
+            compositionStatus = compositionStatus.takeIf { it.entryNumberOrNull == selectedEntry!!.entryNumber }
+                ?: CompositionStatus.Unavailable,
+            onCancelCompose = { viewModel.cancelCompose(selectedEntry!!.entryNumber) },
             modelStatus = modelStatus,
             selectedRole = selectedRole,
             onCompose = { role, mode -> viewModel.composeSelectedEntry(selectedEntry!!.entryNumber, role = role, mode = mode) },
             onInstallLocalModel = viewModel::installLocalModel,
             onSaveComposition = viewModel::saveComposition,
             onClose   = viewModel::clearSelectedEntry,
+            tags = viewModel.selectedEntryTags.collectAsStateWithLifecycle().value,
+            onTogglePin = { viewModel.togglePin(selectedEntry!!.entryNumber) },
+            onSetType = { t -> viewModel.setEntryType(selectedEntry!!.entryNumber, t) },
             onToggleUnresolved = { viewModel.toggleUnresolved(selectedEntry!!.entryNumber) },
             onArchive = { viewModel.archiveEntry(selectedEntry!!.entryNumber) },
             onPurge   = { viewModel.purgeEntry(selectedEntry!!.entryNumber) },
@@ -128,6 +135,7 @@ fun StreamScreen(viewModel: MainViewModel) {
 private fun CompositionPanel(
     composition: Composition?,
     status: CompositionStatus,
+    onCancel: () -> Unit,
     modelStatus: ModelStatus,
     selectedRole: AiRole,
     onCompose: (AiRole, String) -> Unit,
@@ -264,9 +272,15 @@ private fun CompositionPanel(
                 }
             }
 
+            // Regenerating over an existing composition: show progress too
+            if (composition != null && (status is CompositionStatus.Composing || status is CompositionStatus.Queued)) {
+                ComposeProgress(status, onCancel)
+            }
+
             if (composition == null) {
                 when (status) {
-                    is CompositionStatus.Composing -> Text("PROCESSING…", style = NoesisMicro.copy(color = NoesisVioletDim))
+                    is CompositionStatus.Composing -> ComposeProgress(status, onCancel)
+                    is CompositionStatus.Queued -> ComposeProgress(status, onCancel)
                     is CompositionStatus.Error -> Text("ERROR", style = NoesisMicro.copy(color = NoesisWarning))
                     else -> {
                         when (modelStatus) {
@@ -480,12 +494,16 @@ private fun EntryDetailPanel(
     revisions: List<Revision>,
     composition: Composition?,
     compositionStatus: CompositionStatus,
+    onCancelCompose: () -> Unit,
     modelStatus: ModelStatus,
     selectedRole: AiRole,
     onCompose: (AiRole, String) -> Unit,
     onInstallLocalModel: () -> Unit,
     onSaveComposition: (Composition) -> Unit,
     onClose: () -> Unit,
+    tags: List<String>,
+    onTogglePin: () -> Unit,
+    onSetType: (String) -> Unit,
     onToggleUnresolved: () -> Unit,
     onArchive: () -> Unit,
     onPurge: () -> Unit,
@@ -533,6 +551,7 @@ private fun EntryDetailPanel(
             CompositionPanel(
                 composition = composition,
                 status = compositionStatus,
+                onCancel = onCancelCompose,
                 modelStatus = modelStatus,
                 selectedRole = selectedRole,
                 onCompose = onCompose,
@@ -582,7 +601,7 @@ private fun EntryDetailPanel(
                         Spacer(Modifier.height(14.dp))
 
                         if (!showReviseMode) {
-                            Text(text = entry.content, style = NoesisEntryBody.copy(color = NoesisIvory))
+                            com.necrosed.noesis.ui.components.MarkdownText(text = entry.content, style = NoesisEntryBody.copy(color = NoesisIvory))
                         } else {
                             if (reviseText.isEmpty()) { reviseText = entry.content }
                             BasicTextField(
@@ -632,6 +651,34 @@ private fun EntryDetailPanel(
             }
         }
 
+        // Type, tags, pin
+        item {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.necrosed.noesis.data.db.entity.EntryType.all.forEach { t ->
+                        val on = t == entry.entryType
+                        Text(
+                            text = t,
+                            style = NoesisMicro.copy(color = if (on) NoesisViolet else NoesisGrayDim),
+                            modifier = Modifier
+                                .border(Dp(0.5f), if (on) NoesisViolet else NoesisGhostText)
+                                .clickable { onSetType(t) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                if (tags.isNotEmpty()) {
+                    Text(tags.joinToString("  ") { "#$it" }, style = NoesisMicro.copy(color = NoesisVioletDim))
+                }
+            }
+        }
+
         // Action bar
         item {
             Spacer(Modifier.height(8.dp))
@@ -649,6 +696,12 @@ private fun EntryDetailPanel(
                             label   = "REVISE",
                             onClick = { showReviseMode = true; reviseText = entry.content; rawDumpExpanded = true },
                             color   = NoesisIvory,
+                            modifier = Modifier.weight(1f)
+                        )
+                        NoesisButton(
+                            label   = if (entry.isPinned) "UNPIN" else "PIN",
+                            onClick = onTogglePin,
+                            color   = NoesisViolet,
                             modifier = Modifier.weight(1f)
                         )
                         NoesisButton(
@@ -721,5 +774,22 @@ private fun EntryDetailPanel(
             }
         }
         item { Spacer(Modifier.height(80.dp)) }
+    }
+}
+
+@Composable
+private fun ComposeProgress(status: CompositionStatus, onCancel: () -> Unit) {
+    val label = when (status) {
+        is CompositionStatus.Queued -> "QUEUED · #${status.position}"
+        is CompositionStatus.Composing -> when (status.stage) {
+            com.necrosed.noesis.ai.ComposeStage.QUEUED -> "STARTING…"
+            com.necrosed.noesis.ai.ComposeStage.LOADING_MODEL -> "LOADING MODEL… (first run takes longer)"
+            com.necrosed.noesis.ai.ComposeStage.GENERATING -> "COMPOSING…"
+        }
+        else -> ""
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, style = NoesisMicro.copy(color = NoesisVioletDim))
+        Text("CANCEL", style = NoesisMicro.copy(color = NoesisWarning), modifier = Modifier.clickable { onCancel() })
     }
 }

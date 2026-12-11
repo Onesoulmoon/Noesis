@@ -5,8 +5,8 @@
     <!-- NOESIS remains local-first. INTERNET is used only to download the
          optional on-device Gemma model; captured thoughts are never uploaded. -->
 
-    <!-- Voice capture: optional, only if user activates microphone input -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Voice capture uses the system speech recogniser (RecognizerIntent), so Noesis itself
+         never needs the microphone permission. -->
 
     <!-- Widget update scheduling -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -53,7 +53,22 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- "Save to Noesis" in the text-selection menu -->
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
+
+        <!-- Floating quick-capture box opened from the widget -->
+        <activity
+            android:name=".ui.capture.QuickCaptureActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:windowSoftInputMode="adjustResize|stateVisible" />
 
         <!-- NOESIS Terminal Widget -->
         <receiver

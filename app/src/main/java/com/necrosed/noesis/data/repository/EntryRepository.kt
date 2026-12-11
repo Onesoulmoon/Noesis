@@ -8,12 +8,14 @@ import com.necrosed.noesis.ai.toEntities
 import com.necrosed.noesis.analysis.ConceptMatcher
 import com.necrosed.noesis.analysis.PersistenceEngine
 import com.necrosed.noesis.analysis.TextAnalyzer
+import com.necrosed.noesis.analysis.TokenizedEntry
 import com.necrosed.noesis.analysis.detectLanguage
 import com.necrosed.noesis.data.db.dao.CompositionDao
 import com.necrosed.noesis.data.db.dao.ConceptDao
 import com.necrosed.noesis.data.db.dao.EntryDao
 import com.necrosed.noesis.data.db.entity.*
 import com.necrosed.noesis.data.model.*
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -34,7 +36,8 @@ import kotlinx.coroutines.flow.map
 class EntryRepository(
     private val entryDao: EntryDao,
     private val conceptDao: ConceptDao,
-    private val dbCompositionDao: CompositionDao
+    private val dbCompositionDao: CompositionDao,
+    private val db: androidx.room.RoomDatabase? = null
 ) {
     private val textAnalyzer   = TextAnalyzer()
     private val conceptMatcher = ConceptMatcher()
@@ -44,8 +47,12 @@ class EntryRepository(
 
     fun configureComposition(context: Context) {
         if (compositionEngine == null) compositionEngine = GemmaCompositionEngine(context.applicationContext)
-        if (modelManager == null) modelManager = OnDeviceModelManager(context.applicationContext)
+        // One shared manager (the engine already owns one) instead of a second instance
+        if (modelManager == null) modelManager = compositionEngine!!.modelManager
     }
+
+    /** Free the model from memory (idle / low-memory). Safe to call at any time. */
+    fun releaseModel() { compositionEngine?.releaseIfIdle() }
 
     fun compositionManager(context: Context): OnDeviceModelManager {
         configureComposition(context)
@@ -73,14 +80,49 @@ class EntryRepository(
             language       = language,
             isUnresolved   = isUnresolved,
             createdAt      = System.currentTimeMillis(),
-            lastModifiedAt = System.currentTimeMillis()
+            lastModifiedAt = System.currentTimeMillis(),
+            entryType      = resolveType(input.entryType, trimmedContent, isUnresolved)
         )
         entryDao.insertEntry(entity)
+        saveTags(entryNumber, trimmedContent)
 
         // Capture is intentionally fast: raw thought is committed first.
         // NLP and COMPOSE are background work owned by the ViewModel.
         return entryNumber
     }
+
+    /** The user's choice wins. Otherwise: a lone URL is research, an open question is a question. */
+    private fun resolveType(chosen: String?, content: String, isUnresolved: Boolean): String {
+        if (chosen != null) return EntryType.normalize(chosen)
+        if (Regex("^https?://\\S+$").matches(content)) return EntryType.RESEARCH
+        if (isUnresolved && content.trimEnd().endsWith("?")) return EntryType.QUESTION
+        return EntryType.THOUGHT
+    }
+
+    private suspend fun saveTags(entryNumber: Int, content: String) {
+        entryDao.deleteTags(entryNumber)
+        val tags = com.necrosed.noesis.analysis.Tags.extract(content)
+        if (tags.isNotEmpty()) entryDao.insertTags(tags.map { EntryTagEntity(entryNumber, it) })
+    }
+
+    /** One-time: tag existing entries (they pre-date the tags table). Safe to call repeatedly. */
+    suspend fun backfillTags() {
+        if (entryDao.countTags() > 0) return
+        entryDao.getAllActive().forEach { saveTags(it.entryNumber, it.content) }
+    }
+
+    suspend fun setPinned(entryNumber: Int, pinned: Boolean) = entryDao.setPinned(entryNumber, pinned)
+
+    suspend fun setType(entryNumber: Int, type: String) =
+        entryDao.setType(entryNumber, EntryType.normalize(type), System.currentTimeMillis())
+
+    fun observeTags(entryNumber: Int): Flow<List<String>> = entryDao.observeTags(entryNumber)
+
+    // Drafts live in the encrypted database
+    suspend fun loadDraft(): DraftEntity? = entryDao.getDraft()
+    suspend fun saveDraft(content: String, type: String?) =
+        entryDao.upsertDraft(DraftEntity(1, content, type, System.currentTimeMillis()))
+    suspend fun clearDraft() = entryDao.clearDraft()
 
     suspend fun analyzeCapturedEntry(entryNumber: Int) {
         val entry = entryDao.getByNumber(entryNumber) ?: return
@@ -90,9 +132,16 @@ class EntryRepository(
     suspend fun composeEntry(
         entryNumber: Int,
         role: AiRole = AiRole.SYNTHESIS,
-        mode: String = "default"
+        mode: String = "default",
+        onStage: (com.necrosed.noesis.ai.ComposeStage) -> Unit = {}
     ): Composition {
         val entry = entryDao.getByNumber(entryNumber) ?: error("Entry not found")
+
+        // Don't re-run the model for input it has already composed: same entry text
+        // (revising an entry deletes its composition) and same role, default mode.
+        if (mode == "default") {
+            getComposition(entryNumber)?.let { cached -> if (cached.role == role) return cached }
+        }
         val engine = compositionEngine ?: error("Composition engine not configured")
         
         val promptSuffix = when (mode) {
@@ -103,7 +152,7 @@ class EntryRepository(
             else        -> ""
         }
 
-        val result = engine.compose(entry.content, role = role, promptSuffix = promptSuffix)
+        val result = engine.compose(entry.content, role = role, promptSuffix = promptSuffix, onStage = onStage)
         val (composition, sections, questions) = result.toEntities(entryNumber, role = role)
         val compositionDao = dbCompositionDao
         compositionDao.replace(composition, sections, questions)
@@ -163,6 +212,8 @@ class EntryRepository(
 
     suspend fun reviseEntry(entryNumber: Int, newContent: String) {
         val entry = entryDao.getByNumber(entryNumber) ?: return
+        // Nothing changed → no new revision, no re-analysis, composition stays valid.
+        if (newContent.trim() == entry.content.trim()) return
         val latestRevNum = entryDao.getLatestRevisionNumber(entryNumber) ?: 0
         val revision = EntryRevisionEntity(
             entryNumber    = entryNumber,
@@ -177,6 +228,7 @@ class EntryRepository(
             lastModifiedAt = System.currentTimeMillis()
         )
         entryDao.insertEntry(updated)  // REPLACE strategy handles upsert
+        saveTags(entryNumber, updated.content)
 
         val language = detectLanguage(newContent)
         dbCompositionDao.delete(entryNumber)
@@ -192,6 +244,7 @@ class EntryRepository(
     suspend fun purgeEntry(entryNumber: Int) {
         entryDao.purgeEntry(entryNumber)
         entryDao.deleteRevisions(entryNumber)
+        entryDao.deleteTags(entryNumber)
         dbCompositionDao.delete(entryNumber)
     }
 
@@ -288,8 +341,18 @@ class EntryRepository(
     // ─── ANALYSIS PIPELINE ──────────────────────────────────────
 
     private suspend fun runAnalysis(entryNumber: Int, content: String, language: String) {
-        val analysis = textAnalyzer.analyze(content, language)
+        // CPU-bound text analysis happens outside the transaction (keeps the DB lock short)
+        val analysis = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            textAnalyzer.analyze(content, language)
+        }
         if (analysis.filteredTokens.isEmpty()) return
+        // All relation/concept writes commit together: one fsync instead of dozens,
+        // and a crash can't leave half-written analysis behind.
+        if (db != null) db.withTransaction { persistAnalysis(entryNumber, analysis, language) }
+        else persistAnalysis(entryNumber, analysis, language)
+    }
+
+    private suspend fun persistAnalysis(entryNumber: Int, analysis: TokenizedEntry, language: String) {
 
         val allConcepts = conceptDao.getAll()
         val entryTs = entryDao.getByNumber(entryNumber)?.createdAt
@@ -374,6 +437,8 @@ class EntryRepository(
         createdAt    = createdAt,
         lastModifiedAt = lastModifiedAt,
         revisionCount = 0,
-        conceptLinks  = links
+        conceptLinks  = links,
+        entryType     = entryType,
+        isPinned      = isPinned
     )
 }

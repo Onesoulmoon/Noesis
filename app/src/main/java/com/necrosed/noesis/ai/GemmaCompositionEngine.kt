@@ -9,72 +9,142 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.necrosed.noesis.data.model.CompositionSection
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Where a compose request currently is — surfaced to the UI as progress. */
+enum class ComposeStage { QUEUED, LOADING_MODEL, GENERATING }
+
+/**
+ * Owns the on-device model.
+ *
+ *  - The Engine is created ONCE and reused. Loading a ~2.5 GB model is by far the most
+ *    expensive step; before, it happened on every compose.
+ *  - A mutex guarantees only one inference runs at a time (parallel loads would exhaust RAM).
+ *  - The engine is released after [IDLE_RELEASE_MS] of inactivity and on memory pressure.
+ *  - If the GPU backend fails once, we stop retrying it for this process.
+ *  - Callers can cancel: the caller returns immediately and the result is discarded.
+ *    (A native generation already in progress finishes in the background — it can't be interrupted.)
+ */
 class GemmaCompositionEngine(context: Context) {
     private val appContext = context.applicationContext
-    private val modelManager = OnDeviceModelManager(appContext)
+    val modelManager = OnDeviceModelManager(appContext)
+
+    private val lock = Mutex()
+    private var engine: Engine? = null
+    private var gpuFailed = false
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var idleJob: Job? = null
+
+    val isLoaded: Boolean get() = engine != null
+
+    private companion object { const val IDLE_RELEASE_MS = 120_000L }
 
     suspend fun compose(
         rawThought: String,
         role: AiRole = AiRole.SYNTHESIS,
-        promptSuffix: String = ""
-    ): CompositionResult = withContext(Dispatchers.IO) {
+        promptSuffix: String = "",
+        onStage: (ComposeStage) -> Unit = {}
+    ): CompositionResult {
         check(modelManager.isInstalled()) { "The on-device model is not installed." }
 
-        val config = EngineConfig(
-            modelPath = modelManager.modelFile().absolutePath,
-            backend = Backend.GPU(),
-            cacheDir = appContext.cacheDir.absolutePath
-        )
+        val work = scope.async(Dispatchers.IO) {
+            lock.withLock {
+                idleJob?.cancel()
+                try {
+                    val e = engine ?: run {
+                        onStage(ComposeStage.LOADING_MODEL)
+                        createEngine().also { engine = it }
+                    }
+                    onStage(ComposeStage.GENERATING)
+                    runConversation(e, rawThought, role, promptSuffix)
+                } catch (t: Throwable) {
+                    closeQuietly() // a failed engine may be in a bad state; start clean next time
+                    throw t
+                } finally {
+                    scheduleIdleRelease()
+                }
+            }
+        }
+        return try {
+            work.await()
+        } catch (ce: CancellationException) {
+            work.cancel() // stops waiting for the lock if we never started
+            throw ce
+        }
+    }
 
-        try {
-            runEngine(config, rawThought, role, promptSuffix)
-        } catch (_: Throwable) {
-            // GPU availability is device-dependent. Fall back to CPU without
-            // sending the thought anywhere.
-            runEngine(EngineConfig(
+    suspend fun executeRole(rawThought: String, role: AiRole): Result<String> = try {
+        Result.success(compose(rawThought, role = role).rawJson)
+    } catch (e: CancellationException) { throw e
+    } catch (e: Exception) { Result.failure(e) }
+
+    /** Free the model now (waits for any running inference). */
+    suspend fun release() = lock.withLock { closeQuietly() }
+
+    /** Non-blocking: frees the model only if nothing is running. For onTrimMemory. */
+    fun releaseIfIdle() {
+        if (lock.tryLock()) try { closeQuietly() } finally { lock.unlock() }
+    }
+
+    private fun scheduleIdleRelease() {
+        idleJob?.cancel()
+        idleJob = scope.launch { delay(IDLE_RELEASE_MS); release() }
+    }
+
+    private fun closeQuietly() {
+        try { engine?.close() } catch (_: Throwable) {}
+        engine = null
+    }
+
+    private fun createEngine(): Engine {
+        fun build(backend: Backend): Engine {
+            val e = Engine(EngineConfig(
                 modelPath = modelManager.modelFile().absolutePath,
-                backend = Backend.CPU(),
+                backend = backend,
                 cacheDir = appContext.cacheDir.absolutePath
-            ), rawThought, role, promptSuffix)
+            ))
+            try { e.initialize() } catch (t: Throwable) { try { e.close() } catch (_: Throwable) {}; throw t }
+            return e
         }
+        if (!gpuFailed) {
+            try { return build(Backend.GPU()) } catch (_: Throwable) {
+                // GPU availability is device-dependent. Fall back to CPU without
+                // sending the thought anywhere — and don't pay for a failed GPU init again.
+                gpuFailed = true
+            }
+        }
+        return build(Backend.CPU())
     }
 
-    suspend fun executeRole(rawThought: String, role: AiRole): Result<String> = withContext(Dispatchers.IO) {
-        try {
-            val result = compose(rawThought, role = role)
-            Result.success(result.rawJson)
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    private fun runEngine(
-        config: EngineConfig,
+    private fun runConversation(
+        engine: Engine,
         rawThought: String,
         role: AiRole,
-        promptSuffix: String = ""
+        promptSuffix: String
     ): CompositionResult {
         val systemInstruction = "You are NOESIS COMPOSE, an advanced cognitive archivist and intellectual assistant. Output strictly valid JSON matching the requested schema."
-
-        Engine(config).use { engine ->
-            engine.initialize()
-            val conversationConfig = ConversationConfig(
-                systemInstruction = Contents.of(systemInstruction),
-                samplerConfig = SamplerConfig(topK = 32, topP = 0.9, temperature = 0.35)
-            )
-            engine.createConversation(conversationConfig).use { conversation ->
-                val prompt = RolePromptFactory.buildPrompt(role, rawThought, promptSuffix)
-                val response = conversation.sendMessage(prompt)
-                val text = response.contents.contents
-                    .filterIsInstance<Content.Text>()
-                    .joinToString("") { it.text }
-                return parse(text.ifBlank { response.toString() }, role)
-            }
+        val conversationConfig = ConversationConfig(
+            systemInstruction = Contents.of(systemInstruction),
+            samplerConfig = SamplerConfig(topK = 32, topP = 0.9, temperature = 0.35)
+        )
+        engine.createConversation(conversationConfig).use { conversation ->
+            val prompt = RolePromptFactory.buildPrompt(role, rawThought, promptSuffix)
+            val response = conversation.sendMessage(prompt)
+            val text = response.contents.contents
+                .filterIsInstance<Content.Text>()
+                .joinToString("") { it.text }
+            return parse(text.ifBlank { response.toString() }, role)
         }
     }
 

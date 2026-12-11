@@ -103,13 +103,13 @@ private fun WidgetContent(active: Int, persistent: Int, unresolved: Int) {
 
             Spacer(GlanceModifier.defaultWeight())
 
-            // Capture button — taps open MainActivity
+            // Capture button — opens the floating quick-capture box (the full app is not launched)
             Box(
                 modifier = GlanceModifier
                     .fillMaxWidth()
                     .background(Color(0xFF1A1828))
                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .clickable(actionStartActivity<MainActivity>()),
+                    .clickable(actionStartActivity<com.necrosed.noesis.ui.capture.QuickCaptureActivity>()),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

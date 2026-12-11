@@ -24,7 +24,7 @@ import androidx.room.PrimaryKey
         Index(value = ["created_at"]),
         Index(value = ["status"]),
         // Serves "WHERE status = 'ACTIVE' ORDER BY created_at DESC" without a sort step
-        Index(value = ["status", "created_at"])
+        Index(value = ["status", "is_pinned", "created_at"])
     ]
 )
 data class EntryEntity(
@@ -63,7 +63,14 @@ data class EntryEntity(
 
     // If PURGED: when it happened. The content field is cleared.
     @ColumnInfo(name = "purged_at")
-    val purgedAt: Long? = null
+    val purgedAt: Long? = null,
+
+    // THOUGHT | IDEA | QUESTION | OBSERVATION | REFLECTION | RESEARCH
+    @ColumnInfo(name = "entry_type")
+    val entryType: String = EntryType.THOUGHT,
+
+    @ColumnInfo(name = "is_pinned")
+    val isPinned: Boolean = false
 )
 
 object EntryStatus {

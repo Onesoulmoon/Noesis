@@ -1,7 +1,9 @@
 package com.necrosed.noesis.data.db.dao
 
 import androidx.room.*
+import com.necrosed.noesis.data.db.entity.DraftEntity
 import com.necrosed.noesis.data.db.entity.EntryEntity
+import com.necrosed.noesis.data.db.entity.EntryTagEntity
 import com.necrosed.noesis.data.db.entity.EntryRevisionEntity
 import com.necrosed.noesis.data.db.entity.EntrySequenceEntity
 import com.necrosed.noesis.data.db.entity.EntryStatus
@@ -66,7 +68,7 @@ interface EntryDao {
     """)
     suspend fun findRecentDuplicate(content: String, since: Long): EntryEntity?
 
-    @Query("SELECT * FROM entries WHERE status = 'ACTIVE' ORDER BY created_at DESC LIMIT :limit")
+    @Query("SELECT * FROM entries WHERE status = 'ACTIVE' ORDER BY is_pinned DESC, created_at DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 5): List<EntryEntity>
 
     @Query("SELECT COUNT(*) FROM entries WHERE status = 'ACTIVE'")
@@ -95,10 +97,38 @@ interface EntryDao {
         SELECT * FROM entries
         WHERE status = 'ACTIVE'
         AND (content LIKE '%' || :query || '%')
-        ORDER BY created_at DESC
+        ORDER BY is_pinned DESC, created_at DESC
         LIMIT :limit
     """)
     fun searchEntriesLimited(query: String, limit: Int): Flow<List<EntryEntity>>
+
+    // ── pin / type / tags / draft ──
+    @Query("UPDATE entries SET is_pinned = :pinned WHERE entry_number = :n")
+    suspend fun setPinned(n: Int, pinned: Boolean)
+
+    @Query("UPDATE entries SET entry_type = :type, last_modified_at = :ts WHERE entry_number = :n")
+    suspend fun setType(n: Int, type: String, ts: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTags(tags: List<EntryTagEntity>)
+
+    @Query("DELETE FROM entry_tags WHERE entry_number = :n")
+    suspend fun deleteTags(n: Int)
+
+    @Query("SELECT tag FROM entry_tags WHERE entry_number = :n ORDER BY tag")
+    fun observeTags(n: Int): Flow<List<String>>
+
+    @Query("SELECT COUNT(*) FROM entry_tags")
+    suspend fun countTags(): Int
+
+    @Query("SELECT * FROM drafts WHERE id = 1")
+    suspend fun getDraft(): DraftEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDraft(d: DraftEntity)
+
+    @Query("DELETE FROM drafts")
+    suspend fun clearDraft()
 
     // Cheap reactive counter: re-emits only when the count changes, not on every row edit.
     @Query("SELECT COUNT(*) FROM entries WHERE status = 'ACTIVE'")

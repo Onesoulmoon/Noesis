@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -45,6 +46,8 @@ fun CaptureScreen(viewModel: MainViewModel) {
     val recentEntries by viewModel.recentEntries.collectAsStateWithLifecycle()
     val significant   by viewModel.significantConcepts.collectAsStateWithLifecycle()
     val modelStatus   by viewModel.modelStatus.collectAsStateWithLifecycle()
+    val captureType   by viewModel.captureType.collectAsStateWithLifecycle()
+    val draftRestored by viewModel.draftRestored.collectAsStateWithLifecycle()
 
     Column(
         modifier = Modifier
@@ -72,6 +75,9 @@ fun CaptureScreen(viewModel: MainViewModel) {
             text      = captureText,
             status    = captureStatus,
             activeRole = selectedRole,
+            type      = captureType,
+            onTypeChange = viewModel::setCaptureType,
+            restored  = draftRestored,
             onType    = viewModel::onCaptureTextChange,
             onArchive = viewModel::archiveThought,
             onClear   = viewModel::clearCaptureStatus
@@ -218,11 +224,30 @@ private fun CaptureTerminal(
     text: String,
     status: CaptureStatus,
     activeRole: AiRole,
+    type: String?,
+    onTypeChange: (String?) -> Unit,
+    restored: Boolean,
     onType: (String) -> Unit,
     onArchive: () -> Unit,
     onClear: () -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    // Voice → text through the system speech recogniser (no microphone permission needed by Noesis)
+    val speech = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) { r ->
+        val spoken = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!spoken.isNullOrBlank()) onType(if (text.isBlank()) spoken else text.trimEnd() + " " + spoken)
+    }
+    fun startVoice() {
+        val i = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        try { speech.launch(i) } catch (_: Exception) {
+            android.widget.Toast.makeText(context, "Voice input isn't available on this device", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -238,7 +263,30 @@ private fun CaptureTerminal(
             text  = "What is on your mind?",
             style = NoesisMeta.copy(color = NoesisGrayDim)
         )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+
+        // Entry type: AUTO lets Noesis decide (a lone link → Research, an open "?" → Question)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            (listOf<String?>(null) + com.necrosed.noesis.data.db.entity.EntryType.all).forEach { t ->
+                val on = t == type
+                Text(
+                    text = t ?: "AUTO",
+                    style = NoesisMicro.copy(color = if (on) NoesisViolet else NoesisGrayDim),
+                    modifier = Modifier
+                        .border(0.5.dp, if (on) NoesisViolet else NoesisGhostText)
+                        .clickable { onTypeChange(t) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+        if (restored) {
+            Spacer(Modifier.height(6.dp))
+            Text("DRAFT RESTORED", style = NoesisMicro.copy(color = NoesisVioletDim))
+        }
+        Spacer(Modifier.height(8.dp))
 
         // Input field
         Box(
@@ -293,8 +341,7 @@ private fun CaptureTerminal(
                 when (s) {
                     is CaptureStatus.Idle      -> {
                         Text(
-                            text  = "${text.trim().split(Regex("\\s+"))
-                                .filter { it.isNotBlank() }.size} TOKENS · ROLE: ${activeRole.displayName.uppercase()}",
+                            text  = "${text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size} WORDS · ${text.length} CHARS · ROLE: ${activeRole.displayName.uppercase()}",
                             style = NoesisMicro.copy(color = NoesisGhostText)
                         )
                     }
@@ -317,12 +364,15 @@ private fun CaptureTerminal(
                 }
             }
 
-            NoesisButton(
-                label   = "ARCHIVE",
-                onClick = onArchive,
-                enabled = text.trim().length >= 3 && status !is CaptureStatus.Archiving,
-                color   = NoesisViolet
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                NoesisButton(label = "MIC", onClick = { startVoice() }, color = NoesisVioletDim)
+                NoesisButton(
+                    label   = "ARCHIVE",
+                    onClick = onArchive,
+                    enabled = text.trim().length >= 3 && status !is CaptureStatus.Archiving,
+                    color   = NoesisViolet
+                )
+            }
         }
     }
 }

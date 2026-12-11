@@ -35,9 +35,8 @@ import com.necrosed.noesis.security.KeystoreManager
         ConceptEntryRelationEntity::class,
         CompositionEntity::class,
         CompositionSectionEntity::class,
-        CompositionQuestionEntity::class
-    ],
-    version = 5,
+        CompositionQuestionEntity::class, EntryTagEntity::class, DraftEntity::class],
+    version = 6,
     exportSchema = true
 )
 abstract class NoesisDatabase : RoomDatabase() {
@@ -78,6 +77,18 @@ abstract class NoesisDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE entries ADD COLUMN entry_type TEXT NOT NULL DEFAULT 'THOUGHT'")
+                db.execSQL("ALTER TABLE entries ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("DROP INDEX IF EXISTS index_entries_status_created_at")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_entries_status_is_pinned_created_at ON entries(status, is_pinned, created_at)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS entry_tags (entry_number INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY(entry_number, tag))")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_entry_tags_tag ON entry_tags(tag)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS drafts (id INTEGER NOT NULL, content TEXT NOT NULL, entry_type TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY(id))")
+            }
+        }
+
         private const val DB_NAME = "noesis_archive.db"
 
         @Volatile
@@ -105,7 +116,7 @@ abstract class NoesisDatabase : RoomDatabase() {
                 DB_NAME
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
         }
     }

@@ -200,6 +200,12 @@ fun EntryCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (entry.isPinned) {
+                        Text("◆", style = NoesisBadge.copy(color = NoesisViolet))
+                    }
+                    if (entry.entryType != "THOUGHT") {
+                        Text(entry.entryType, style = NoesisBadge.copy(color = NoesisVioletDim))
+                    }
                     if (entry.isUnresolved) {
                         Text(
                             text  = "OPEN",

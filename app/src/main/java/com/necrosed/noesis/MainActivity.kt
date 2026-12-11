@@ -37,6 +37,17 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Give the multi-GB model back when the system is short on memory (not merely on backgrounding).
+        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) viewModel.releaseModel()
+    }
+
+    override fun onStop() {
+        viewModel.flushDraft()
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 

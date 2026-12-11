@@ -21,7 +21,9 @@ data class Entry(
     val createdAt: Long,
     val lastModifiedAt: Long,
     val revisionCount: Int,
-    val conceptLinks: List<ConceptLink>   // Concepts found in this entry
+    val conceptLinks: List<ConceptLink>,  // Concepts found in this entry
+    val entryType: String = "THOUGHT",
+    val isPinned: Boolean = false
 )
 
 data class ConceptLink(
@@ -97,7 +99,8 @@ data class ArchiveStats(
 
 data class CaptureInput(
     val content: String,
-    val language: String = "unknown"
+    val language: String = "unknown",
+    val entryType: String? = null
 )
 
 // ─── REVISION RECORD ────────────────────────────────────────────

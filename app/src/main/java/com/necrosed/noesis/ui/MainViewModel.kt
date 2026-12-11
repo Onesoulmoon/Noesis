@@ -8,7 +8,11 @@ import com.necrosed.noesis.data.db.NoesisDatabase
 import com.necrosed.noesis.data.model.*
 import com.necrosed.noesis.data.repository.ConceptRepository
 import com.necrosed.noesis.data.repository.EntryRepository
+import com.necrosed.noesis.ai.ComposeStage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -32,7 +36,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         NoesisDatabase.getInstance(application)
     }
     private val entryRepo: EntryRepository by lazy {
-        EntryRepository(db.entryDao(), db.conceptDao(), db.compositionDao())
+        EntryRepository(db.entryDao(), db.conceptDao(), db.compositionDao(), db)
     }
     private val conceptRepo: ConceptRepository by lazy {
         ConceptRepository(db.conceptDao(), db.entryDao())
@@ -175,6 +179,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isLoading.value = false
         }
         observeStats()
+        startComposeWorker()
+        startDraftAutosave()
+        viewModelScope.launch(Dispatchers.IO) { try { entryRepo.backfillTags() } catch (_: Exception) {} }
     }
 
     private fun observeStats() {
@@ -193,37 +200,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── CAPTURE ACTIONS ────────────────────────────────────────
 
+    // Entry type for the next capture (null = let Noesis decide) and draft recovery
+    private val _captureType = MutableStateFlow<String?>(null)
+    val captureType: StateFlow<String?> = _captureType.asStateFlow()
+    private val _draftRestored = MutableStateFlow(false)
+    val draftRestored: StateFlow<Boolean> = _draftRestored.asStateFlow()
+
+    fun setCaptureType(t: String?) { _captureType.value = t }
+
     fun onCaptureTextChange(text: String) {
         _captureText.value = text
         _captureStatus.value = CaptureStatus.Idle
+        if (text.isBlank()) {            // the user emptied the box on purpose → drop the draft
+            _draftRestored.value = false
+            viewModelScope.launch(Dispatchers.IO) { entryRepo.clearDraft() }
+        }
+    }
+
+    /** Autosave: persists the unsent text shortly after typing stops. Survives crashes and app kills. */
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun startDraftAutosave() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val d = entryRepo.loadDraft()
+            if (d != null && _captureText.value.isEmpty() && d.content.isNotBlank()) {
+                _captureText.value = d.content
+                _captureType.value = d.entryType
+                _draftRestored.value = true
+            }
+            combine(_captureText, _captureType) { t, ty -> t to ty }
+                .debounce(400)
+                .collect { (t, ty) -> if (t.isNotBlank()) entryRepo.saveDraft(t, ty) }
+        }
+    }
+
+    /** Called when the app leaves the foreground, so nothing typed in the last moments is lost. */
+    fun flushDraft() {
+        viewModelScope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            val t = _captureText.value
+            if (t.isNotBlank()) entryRepo.saveDraft(t, _captureType.value)
+        }
+    }
+
+    // Pin / type / tags for the open entry
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val selectedEntryTags: StateFlow<List<String>> = _selectedEntry
+        .map { it?.entryNumber }
+        .distinctUntilChanged()
+        .flatMapLatest { n -> if (n == null) flowOf(emptyList()) else entryRepo.observeTags(n) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun togglePin(entryNumber: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val e = entryRepo.getEntry(entryNumber) ?: return@launch
+            entryRepo.setPinned(entryNumber, !e.isPinned)
+            _selectedEntry.value = entryRepo.getEntry(entryNumber)
+        }
+    }
+
+    fun setEntryType(entryNumber: Int, type: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            entryRepo.setType(entryNumber, type)
+            _selectedEntry.value = entryRepo.getEntry(entryNumber)
+        }
     }
 
     fun archiveThought() {
         val text = _captureText.value.trim()
         if (text.isBlank() || _captureStatus.value is CaptureStatus.Archiving) return
-        
+        val type = _captureType.value
+
         _captureText.value = ""
+        _captureType.value = null
+        _draftRestored.value = false
         _captureStatus.value = CaptureStatus.Archiving
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val number = entryRepo.captureEntry(CaptureInput(text))
+                val number = entryRepo.captureEntry(CaptureInput(text, entryType = type))
+                entryRepo.clearDraft()   // only now is the draft safely in the archive
                 _captureStatus.value = CaptureStatus.Archived(
                     entryId = "N-${number.toString().padStart(4, '0')}"
                 )
                 _stats.value = conceptRepo.getStats(_window.value)
 
+                // Lightweight NLP runs right away; the heavy model run is queued (and only
+                // if the local model is installed — otherwise there is nothing to run).
                 viewModelScope.launch(Dispatchers.IO) {
-                    try {
-                        entryRepo.analyzeCapturedEntry(number)
-                        _compositionStatus.value = CompositionStatus.Composing(number)
-                        entryRepo.composeEntry(number, role = _selectedRole.value)
-                        _compositionStatus.value = CompositionStatus.Ready(number)
-                    } catch (e: Throwable) {
-                        _compositionStatus.value = CompositionStatus.Error(number, e.message ?: "Local composition failed")
-                    }
+                    try { entryRepo.analyzeCapturedEntry(number) } catch (_: Exception) { /* analysis is best-effort */ }
+                    if (_modelStatus.value is ModelStatus.Ready) enqueueCompose(number, _selectedRole.value, "default")
                 }
             } catch (e: Exception) {
+                // Nothing is lost: put the text back (the draft is still saved too)
+                if (_captureText.value.isEmpty()) { _captureText.value = text; _captureType.value = type }
                 _captureStatus.value = CaptureStatus.Error(e.message ?: "Unknown error")
             }
         }
@@ -252,21 +320,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ─── COMPOSE QUEUE ──────────────────────────────────────────
+    // One request runs at a time (the model needs several GB of RAM). Requests queue in order,
+    // can be cancelled individually, and never block the UI.
+
+    private class ComposeRequest(val entryNumber: Int, val role: AiRole, val mode: String) {
+        @Volatile var cancelled = false
+    }
+
+    private val composeQueue = Channel<ComposeRequest>(Channel.UNLIMITED)
+    private val pendingRequests = java.util.concurrent.CopyOnWriteArrayList<ComposeRequest>()
+    @Volatile private var currentRequest: ComposeRequest? = null
+    @Volatile private var currentJob: Job? = null
+
+    private fun startComposeWorker() {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (req in composeQueue) {
+                if (req.cancelled) continue
+                pendingRequests.remove(req)
+                currentRequest = req
+                val job = viewModelScope.launch(Dispatchers.IO) { runCompose(req) }
+                currentJob = job
+                job.join()
+                currentJob = null; currentRequest = null
+            }
+        }
+    }
+
+    private suspend fun runCompose(req: ComposeRequest) {
+        val n = req.entryNumber
+        try {
+            _compositionStatus.value = CompositionStatus.Composing(n, ComposeStage.QUEUED)
+            val result = entryRepo.composeEntry(n, role = req.role, mode = req.mode) { stage ->
+                _compositionStatus.value = CompositionStatus.Composing(n, stage)
+            }
+            if (_selectedEntry.value?.entryNumber == n) _selectedComposition.value = result
+            _compositionStatus.value = CompositionStatus.Ready(n)
+        } catch (e: CancellationException) {
+            _compositionStatus.value = CompositionStatus.Cancelled(n)
+            throw e
+        } catch (e: Throwable) {
+            _compositionStatus.value = CompositionStatus.Error(n, e.message ?: "Local composition failed")
+        }
+    }
+
+    private fun enqueueCompose(entryNumber: Int, role: AiRole, mode: String) {
+        // Ignore duplicates: already running or already waiting for this entry.
+        if (currentRequest?.entryNumber == entryNumber ||
+            pendingRequests.any { it.entryNumber == entryNumber && !it.cancelled }) return
+        val req = ComposeRequest(entryNumber, role, mode)
+        pendingRequests.add(req)
+        if (currentRequest != null) {
+            _compositionStatus.value = CompositionStatus.Queued(entryNumber, pendingRequests.size)
+        }
+        composeQueue.trySend(req)
+    }
+
     fun composeSelectedEntry(
         entryNumber: Int,
         role: AiRole = _selectedRole.value,
         mode: String = "default"
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                _compositionStatus.value = CompositionStatus.Composing(entryNumber)
-                _selectedComposition.value = entryRepo.composeEntry(entryNumber, role = role, mode = mode)
-                _compositionStatus.value = CompositionStatus.Ready(entryNumber)
-            } catch (e: Throwable) {
-                _compositionStatus.value = CompositionStatus.Error(entryNumber, e.message ?: "Local composition failed")
-            }
+    ) = enqueueCompose(entryNumber, role, mode)
+
+    /** Cancel a queued or running composition. A running native generation can't be interrupted;
+     *  it is allowed to finish in the background and its result is discarded. */
+    fun cancelCompose(entryNumber: Int) {
+        if (currentRequest?.entryNumber == entryNumber) currentJob?.cancel()
+        else pendingRequests.firstOrNull { it.entryNumber == entryNumber }?.let {
+            it.cancelled = true; pendingRequests.remove(it)
+            _compositionStatus.value = CompositionStatus.Cancelled(entryNumber)
         }
     }
+
+    /** Free model memory (called on memory pressure). No-op while a generation is running. */
+    fun releaseModel() = entryRepo.releaseModel()
 
     fun saveComposition(composition: Composition) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -338,6 +465,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedConceptEntries.value = emptyList()
     }
 
+    override fun onCleared() {
+        entryRepo.releaseModel()
+        super.onCleared()
+    }
+
     // ─── WINDOW ─────────────────────────────────────────────────
 
     fun setWindow(w: AnalysisWindow) {
@@ -362,9 +494,20 @@ enum class ArchiveMaturity {
 
 sealed class CompositionStatus {
     object Unavailable : CompositionStatus()
-    data class Composing(val entryNumber: Int) : CompositionStatus()
+    data class Queued(val entryNumber: Int, val position: Int) : CompositionStatus()
+    data class Composing(val entryNumber: Int, val stage: ComposeStage = ComposeStage.GENERATING) : CompositionStatus()
     data class Ready(val entryNumber: Int) : CompositionStatus()
+    data class Cancelled(val entryNumber: Int) : CompositionStatus()
     data class Error(val entryNumber: Int, val message: String) : CompositionStatus()
+}
+
+val CompositionStatus.entryNumberOrNull: Int? get() = when (this) {
+    is CompositionStatus.Queued -> entryNumber
+    is CompositionStatus.Composing -> entryNumber
+    is CompositionStatus.Ready -> entryNumber
+    is CompositionStatus.Cancelled -> entryNumber
+    is CompositionStatus.Error -> entryNumber
+    CompositionStatus.Unavailable -> null
 }
 
 sealed class ModelStatus {

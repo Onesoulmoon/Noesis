@@ -5,55 +5,38 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
-import com.necrosed.noesis.data.db.NoesisDatabase
-import com.necrosed.noesis.data.model.CaptureInput
-import com.necrosed.noesis.data.repository.EntryRepository
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+/** Receives text from the Share sheet (ACTION_SEND) and from the text-selection menu (PROCESS_TEXT). */
 class ShareTargetActivity : ComponentActivity() {
-
-    private val db by lazy { NoesisDatabase.getInstance(applicationContext) }
-    private val entryRepository by lazy {
-        EntryRepository(db.entryDao(), db.conceptDao(), db.compositionDao())
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            handleSharedText(intent)
-        } else {
-            finish()
+        val text: String?
+        val subject: String?
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            }
+            Intent.ACTION_PROCESS_TEXT -> {
+                text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                subject = null
+            }
+            else -> { finish(); return }
         }
-    }
 
-    private fun handleSharedText(intent: Intent) {
-        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
-        val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT) ?: "Quick Capture"
+        if (text.isNullOrBlank()) { finish(); return }
+        val content = if (!subject.isNullOrBlank() && subject != text) "$subject\n\n$text" else text
 
-        if (!sharedText.isNullOrBlank()) {
-            val contentToSave = if (sharedSubject != "Quick Capture" && sharedSubject.isNotBlank()) {
-                "$sharedSubject\n\n$sharedText"
-            } else {
-                sharedText
+        lifecycleScope.launch {
+            try {
+                val n = QuickCapture.save(this@ShareTargetActivity, content)
+                Toast.makeText(this@ShareTargetActivity, "Saved N-${n.toString().padStart(4, '0')} to Noesis", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                Toast.makeText(this@ShareTargetActivity, "Failed to save capture", Toast.LENGTH_SHORT).show()
             }
-
-            lifecycleScope.launch(Dispatchers.IO) {
-                try {
-                    entryRepository.captureEntry(CaptureInput(content = contentToSave))
-                    launch(Dispatchers.Main) {
-                        Toast.makeText(this@ShareTargetActivity, "Saved to Noesis Vault", Toast.LENGTH_SHORT).show()
-                        finish()
-                    }
-                } catch (_: Exception) {
-                    launch(Dispatchers.Main) {
-                        Toast.makeText(this@ShareTargetActivity, "Failed to save capture", Toast.LENGTH_SHORT).show()
-                        finish()
-                    }
-                }
-            }
-        } else {
             finish()
         }
     }
