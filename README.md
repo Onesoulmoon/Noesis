@@ -1,5 +1,71 @@
 # NOESIS
 
+## Latest Update — Noesis v2.5
+
+Noesis has received a major update, transforming it into a more complete local-first personal knowledge management system.
+
+This release focuses on performance, knowledge organization, interactive visualization, archival tools, and a redesigned local AI analysis pipeline.
+
+### What's New
+
+**Stream & Capture**
+- Paginated Stream loading for improved performance.
+- Autosave and draft recovery.
+- Six entry types with automatic classification.
+- Automatic hashtag extraction and tagging.
+- Pinning, Markdown rendering, voice capture, and text sharing.
+- Lightweight home-screen capture widget.
+
+**Advanced Knowledge Management**
+- Search operators for tags, types, concepts, dates, and entry status.
+- Advanced filters, sorting, search history, and recently opened entries.
+- Bulk actions and swipe-based entry management.
+- Expanded concept management with aliases, merging, manual links, and importance scores.
+
+**Interactive Knowledge Graph**
+- Dedicated Graph tab for visualizing relationships between concepts.
+- Dynamic node sizing, persistence coloring, and relationship strength visualization.
+- Pan, zoom, search, filtering, and concept navigation.
+- Animated force-directed layout and PNG export.
+
+**Archive & Review**
+- Daily review with activity summaries.
+- Knowledge resurfacing and related historical entries.
+- Random thought retrieval.
+- Activity heatmap, writing streaks, weekly statistics, and entry type distribution.
+
+**Data Portability & Security**
+- Markdown, JSON, and plain text exports.
+- Password-protected AES-256 backups.
+- Non-destructive backup restoration.
+- Markdown import with metadata preservation.
+- Database integrity checking and structural repair.
+
+**Local AI Improvements**
+- Shared model instance with idle memory release.
+- Serialized analysis queue.
+- Per-entry analysis status and cancellation.
+- Cached compositions and regeneration modes.
+- Transactional concept and relationship persistence.
+- CPU fallback and configurable AI settings.
+
+**Performance & Interface**
+- Optimized database queries and indexing.
+- Reduced unnecessary statistics calculations.
+- Background graph computation and optimized rendering.
+- System, dark, and accent color themes.
+- Improved visual consistency.
+
+### Technical Notes
+
+- Database migrations: Version 5 → Version 8.
+- Existing data is preserved through migrations.
+- Room schema files are regenerated during the first build.
+- Full-text search indexing and multi-device synchronization remain future improvements.
+
+[View Full Release Notes](../../releases)
+
+**Noesis — A local-first system for capturing, connecting, and reflecting on your thoughts.**
 ### *An encrypted local archive for thoughts, ideas, questions, observations, and the patterns that survive them.*
 
 > **Record the thought. Preserve the observation. Discover what persists.**
