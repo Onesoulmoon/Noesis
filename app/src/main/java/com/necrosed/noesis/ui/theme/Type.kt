@@ -36,62 +36,69 @@ val PlexMono = FontFamily(
 
 // ─── TYPOGRAPHY STYLES ──────────────────────────────────────────
 
-val NoesisWordmark = TextStyle(
+val NoesisWordmark: TextStyle get() = TextStyle(
     fontFamily    = PlexMono,
     fontWeight    = FontWeight.SemiBold,
     fontSize      = 28.sp,
-    letterSpacing = 1.sp
+    letterSpacing = 1.sp,
+    color         = NoesisBone
 )
 
-val NoesisSectionHeader = TextStyle(
+val NoesisSectionHeader: TextStyle get() = TextStyle(
     fontFamily    = PlexMono,
     fontWeight    = FontWeight.Medium,
     fontSize      = 18.sp,
-    letterSpacing = 0.5.sp
+    letterSpacing = 0.5.sp,
+    color         = NoesisBone
 )
 
-val NoesisEntryBody = TextStyle(
+val NoesisEntryBody: TextStyle get() = TextStyle(
     fontFamily    = PlexMono,
     fontWeight    = FontWeight.Normal,
     fontSize      = 15.sp,
-    lineHeight    = 22.sp
+    lineHeight    = 22.sp,
+    color         = NoesisBone
 )
 
-val NoesisInput = TextStyle(
+val NoesisInput: TextStyle get() = TextStyle(
     fontFamily    = PlexMono,
     fontWeight    = FontWeight.Medium,
     fontSize      = 16.sp,
-    lineHeight    = 24.sp
+    lineHeight    = 24.sp,
+    color         = NoesisBone
 )
 
-val NoesisMeta = TextStyle(
+val NoesisMeta: TextStyle get() = TextStyle(
     fontFamily    = PlexMono,
     fontWeight    = FontWeight.Medium,
     fontSize      = 12.sp,
-    letterSpacing = 1.sp
+    letterSpacing = 1.sp,
+    color         = NoesisBone
 )
 
-val NoesisMicro = TextStyle(
+val NoesisMicro: TextStyle get() = TextStyle(
     fontFamily    = PlexMono,
     fontWeight    = FontWeight.Medium,
     fontSize      = 10.sp,
-    letterSpacing = 1.5.sp
+    letterSpacing = 1.5.sp,
+    color         = NoesisBone
 )
 
-val NoesisConceptSub = TextStyle(
+val NoesisConceptSub: TextStyle get() = TextStyle(
     fontFamily    = PlexMono,
     fontWeight    = FontWeight.Medium,
     fontStyle     = FontStyle.Italic,
-    fontSize      = 14.sp
+    fontSize      = 14.sp,
+    color         = NoesisIvory
 )
 
-val NoesisBadge = NoesisMicro
-val NoesisLabel = NoesisMeta
-val NoesisData = NoesisMeta
-val NoesisConceptTitle = NoesisSectionHeader
-val NoesisNav = NoesisMeta
+val NoesisBadge: TextStyle get() = NoesisMicro
+val NoesisLabel: TextStyle get() = NoesisMeta
+val NoesisData: TextStyle get() = NoesisMeta
+val NoesisConceptTitle: TextStyle get() = NoesisSectionHeader
+val NoesisNav: TextStyle get() = NoesisMeta
 
-val Typography = androidx.compose.material3.Typography(
+val Typography: androidx.compose.material3.Typography get() = androidx.compose.material3.Typography(
     bodyLarge = NoesisEntryBody,
     titleLarge = NoesisWordmark,
     labelSmall = NoesisMicro

@@ -47,5 +47,10 @@ fun NoesisTheme(content: @Composable () -> Unit) {
         }
     }
 
-    MaterialTheme(colorScheme = scheme, content = content)
+    MaterialTheme(colorScheme = scheme) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides NoesisBone,
+            content = content
+        )
+    }
 }

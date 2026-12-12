@@ -62,9 +62,9 @@ enum class AiRole(
     ),
     COUNTER_PERSPECTIVE(
         id = "counter_perspective",
-        displayName = "Devil's Advocate",
-        description = "Challenges arguments and presents counter-perspectives.",
-        iconName = "Shield"
+        displayName = "Counter Perspective",
+        description = "Offers alternative frames, contrasting viewpoints, and divergent angles.",
+        iconName = "SwapHoriz"
     );
 
     companion object {
@@ -146,12 +146,20 @@ object RolePromptFactory {
                 - Convert implicit or explicit to-dos into a structured checklist in the sections.
             """.trimIndent()
 
-            AiRole.DEVILS_ADVOCATE, AiRole.COUNTER_PERSPECTIVE -> """
+            AiRole.DEVILS_ADVOCATE -> """
                 ROLE: Critical Thinker & Devil's Advocate.
                 GOAL: Challenge assumptions, point out flaws, blind spots, and counter-arguments directly.
                 INSTRUCTIONS:
                 - DO NOT format this as a standard synthesis note or motivational diagnosis.
                 - Actively argue against the premises. Use section titles like "CHALLENGED ASSUMPTION", "COUNTER-ARGUMENT", "BLIND SPOT".
+            """.trimIndent()
+
+            AiRole.COUNTER_PERSPECTIVE -> """
+                ROLE: Alternative Perspective Explorer.
+                GOAL: Frame the text through alternative conceptual, cultural, or domain lenses.
+                INSTRUCTIONS:
+                - Present alternative interpretations and contrasting viewpoints.
+                - Use section titles like "ALTERNATIVE FRAME", "CONTRASTING PERSPECTIVE", "DIVERGENT VIEW".
             """.trimIndent()
         }
 

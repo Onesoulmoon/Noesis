@@ -221,6 +221,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedEntryRevisions = MutableStateFlow<List<Revision>>(emptyList())
     val selectedEntryRevisions: StateFlow<List<Revision>> = _selectedEntryRevisions.asStateFlow()
 
+    // ─── CAPTURE / DRAFT STATE ──────────────────────────────────
+    private val _captureType = MutableStateFlow<String?>(null)
+    val captureType: StateFlow<String?> = _captureType.asStateFlow()
+    private val _draftRestored = MutableStateFlow(false)
+    val draftRestored: StateFlow<Boolean> = _draftRestored.asStateFlow()
+
+    private val _selectedEntryRelated = MutableStateFlow<List<Entry>>(emptyList())
+    val selectedEntryRelated: StateFlow<List<Entry>> = _selectedEntryRelated.asStateFlow()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val selectedEntryTags: StateFlow<List<String>> = _selectedEntry
+        .map { it?.entryNumber }
+        .distinctUntilChanged()
+        .flatMapLatest { n -> if (n == null) flowOf(emptyList()) else entryRepo.observeTags(n) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // ─── COMPOSE QUEUE STATE ────────────────────────────────────
+    private class ComposeRequest(val entryNumber: Int, val role: AiRole, val mode: String) {
+        @Volatile var cancelled = false
+    }
+
+    private val composeQueue = Channel<ComposeRequest>(Channel.UNLIMITED)
+    private val pendingRequests = java.util.concurrent.CopyOnWriteArrayList<ComposeRequest>()
+    @Volatile private var currentRequest: ComposeRequest? = null
+    @Volatile private var currentJob: Job? = null
+
+    // ─── GRAPH / CONCEPT STATE ──────────────────────────────────
+    private val _graphData = MutableStateFlow<ConceptRepository.GraphData?>(null)
+    val graphData: StateFlow<ConceptRepository.GraphData?> = _graphData.asStateFlow()
+    private val _selectedConceptFrequency = MutableStateFlow<List<Int>>(emptyList())
+    val selectedConceptFrequency: StateFlow<List<Int>> = _selectedConceptFrequency.asStateFlow()
+    private val _linkResults = MutableStateFlow<List<Entry>>(emptyList())
+    val linkResults: StateFlow<List<Entry>> = _linkResults.asStateFlow()
+    private val _conceptMessage = MutableStateFlow<String?>(null)
+    val conceptMessage: StateFlow<String?> = _conceptMessage.asStateFlow()
+
     // ─── INIT ───────────────────────────────────────────────────
 
     init {
@@ -261,12 +297,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── CAPTURE ACTIONS ────────────────────────────────────────
 
-    // Entry type for the next capture (null = let Noesis decide) and draft recovery
-    private val _captureType = MutableStateFlow<String?>(null)
-    val captureType: StateFlow<String?> = _captureType.asStateFlow()
-    private val _draftRestored = MutableStateFlow(false)
-    val draftRestored: StateFlow<Boolean> = _draftRestored.asStateFlow()
-
     fun setCaptureType(t: String?) { _captureType.value = t }
 
     fun onCaptureTextChange(text: String) {
@@ -302,17 +332,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val _selectedEntryRelated = MutableStateFlow<List<Entry>>(emptyList())
-    val selectedEntryRelated: StateFlow<List<Entry>> = _selectedEntryRelated.asStateFlow()
-
     // Pin / type / tags for the open entry
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val selectedEntryTags: StateFlow<List<String>> = _selectedEntry
-        .map { it?.entryNumber }
-        .distinctUntilChanged()
-        .flatMapLatest { n -> if (n == null) flowOf(emptyList()) else entryRepo.observeTags(n) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     fun togglePin(entryNumber: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             val e = entryRepo.getEntry(entryNumber) ?: return@launch
@@ -387,15 +407,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ─── COMPOSE QUEUE ──────────────────────────────────────────
     // One request runs at a time (the model needs several GB of RAM). Requests queue in order,
     // can be cancelled individually, and never block the UI.
-
-    private class ComposeRequest(val entryNumber: Int, val role: AiRole, val mode: String) {
-        @Volatile var cancelled = false
-    }
-
-    private val composeQueue = Channel<ComposeRequest>(Channel.UNLIMITED)
-    private val pendingRequests = java.util.concurrent.CopyOnWriteArrayList<ComposeRequest>()
-    @Volatile private var currentRequest: ComposeRequest? = null
-    @Volatile private var currentJob: Job? = null
 
     private fun startComposeWorker() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -519,16 +530,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ─── CONCEPT ACTIONS ────────────────────────────────────────
 
     // Concept graph (loaded when the Graph tab is opened)
-    private val _graphData = MutableStateFlow<ConceptRepository.GraphData?>(null)
-    val graphData: StateFlow<ConceptRepository.GraphData?> = _graphData.asStateFlow()
     fun loadGraph() { viewModelScope.launch(Dispatchers.IO) { _graphData.value = conceptRepo.graphData() } }
-
-    private val _selectedConceptFrequency = MutableStateFlow<List<Int>>(emptyList())
-    val selectedConceptFrequency: StateFlow<List<Int>> = _selectedConceptFrequency.asStateFlow()
-    private val _linkResults = MutableStateFlow<List<Entry>>(emptyList())
-    val linkResults: StateFlow<List<Entry>> = _linkResults.asStateFlow()
-    private val _conceptMessage = MutableStateFlow<String?>(null)
-    val conceptMessage: StateFlow<String?> = _conceptMessage.asStateFlow()
     fun clearConceptMessage() { _conceptMessage.value = null }
 
     fun openConcept(conceptNumber: Int) {

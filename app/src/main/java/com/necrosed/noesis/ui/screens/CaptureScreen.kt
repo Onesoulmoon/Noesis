@@ -337,29 +337,47 @@ private fun CaptureTerminal(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AnimatedContent(targetState = status, label = "capture_status") { s ->
+            AnimatedContent(
+                targetState = status,
+                label = "capture_status",
+                modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+            ) { s ->
                 when (s) {
-                    is CaptureStatus.Idle      -> {
+                    is CaptureStatus.Idle -> {
                         Text(
                             text  = "${text.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.size} WORDS · ${text.length} CHARS · ROLE: ${activeRole.displayName.uppercase()}",
-                            style = NoesisMicro.copy(color = NoesisGhostText)
+                            style = NoesisMicro.copy(color = NoesisGhostText),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     is CaptureStatus.Archiving -> {
-                        Text("ARCHIVING & PROCESSING (${activeRole.displayName.uppercase()})…", style = NoesisMicro.copy(color = NoesisVioletDim))
+                        Text(
+                            text = "ARCHIVING & PROCESSING (${activeRole.displayName.uppercase()})…",
+                            style = NoesisMicro.copy(color = NoesisVioletDim),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    is CaptureStatus.Archived  -> {
+                    is CaptureStatus.Archived -> {
                         Text(
                             text  = "${s.entryId} ARCHIVED",
-                            style = NoesisMicro.copy(color = NoesisViolet)
+                            style = NoesisMicro.copy(color = NoesisViolet),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         LaunchedEffect(s) {
                             delay(2500)
                             onClear()
                         }
                     }
-                    is CaptureStatus.Error     -> {
-                        Text(s.message, style = NoesisMicro.copy(color = NoesisWarning))
+                    is CaptureStatus.Error -> {
+                        Text(
+                            text = s.message,
+                            style = NoesisMicro.copy(color = NoesisWarning),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

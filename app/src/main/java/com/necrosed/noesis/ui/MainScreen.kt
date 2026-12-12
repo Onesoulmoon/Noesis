@@ -67,9 +67,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 androidx.compose.foundation.pager.HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.weight(1f),
-                    beyondViewportPageCount = 1,
-                    // The graph pans horizontally; keep the pager from stealing those drags (use the bottom bar to leave)
-                    userScrollEnabled = activeTab != NoesisTab.GRAPH
+                    beyondViewportPageCount = 1
                 ) { page ->
                     when (NoesisTab.entries[page]) {
                         NoesisTab.CAPTURE  -> CaptureScreen(viewModel)

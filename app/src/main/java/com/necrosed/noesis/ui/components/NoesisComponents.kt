@@ -438,7 +438,9 @@ fun NoesisButton(
     ) {
         Text(
             text  = "[ $label ]",
-            style = NoesisLabel.copy(color = c, letterSpacing = 2.sp)
+            style = NoesisLabel.copy(color = c, letterSpacing = 2.sp),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
