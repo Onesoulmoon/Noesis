@@ -1,6 +1,7 @@
 package com.necrosed.noesis.data.db.dao
 
 import androidx.room.*
+import com.necrosed.noesis.data.db.entity.*
 import com.necrosed.noesis.data.db.entity.DraftEntity
 import com.necrosed.noesis.data.db.entity.EntryEntity
 import com.necrosed.noesis.data.db.entity.EntryTagEntity
@@ -101,6 +102,78 @@ interface EntryDao {
         LIMIT :limit
     """)
     fun searchEntriesLimited(query: String, limit: Int): Flow<List<EntryEntity>>
+
+    // ── search ──
+    @RawQuery(observedEntities = [EntryEntity::class, EntryTagEntity::class, ConceptEntryRelationEntity::class, ConceptEntity::class])
+    fun searchRaw(query: androidx.sqlite.db.SupportSQLiteQuery): Flow<List<EntryEntity>>
+
+    @Query("SELECT t.tag AS tag, COUNT(*) AS n FROM entry_tags t JOIN entries e ON e.entry_number = t.entry_number WHERE e.status = 'ACTIVE' GROUP BY t.tag ORDER BY n DESC, t.tag LIMIT :limit")
+    fun observeTopTags(limit: Int): Flow<List<TagCount>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertSearch(h: SearchHistoryEntity)
+    @Query("SELECT query FROM search_history ORDER BY searched_at DESC LIMIT :n") fun observeSearchHistory(n: Int): Flow<List<String>>
+    @Query("DELETE FROM search_history") suspend fun clearSearchHistory()
+    @Query("DELETE FROM search_history WHERE query NOT IN (SELECT query FROM search_history ORDER BY searched_at DESC LIMIT 30)") suspend fun trimSearchHistory()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun touchRecent(r: RecentEntryEntity)
+    @Query("SELECT e.* FROM entries e JOIN recent_entries r ON r.entry_number = e.entry_number WHERE e.status = 'ACTIVE' ORDER BY r.accessed_at DESC LIMIT :n")
+    fun observeRecent(n: Int): Flow<List<EntryEntity>>
+    @Query("DELETE FROM recent_entries WHERE entry_number NOT IN (SELECT entry_number FROM recent_entries ORDER BY accessed_at DESC LIMIT 30)") suspend fun trimRecent()
+
+    @Query("SELECT * FROM entries WHERE status = 'ACTIVE' AND LOWER(content) LIKE :pattern ESCAPE '\\'")
+    suspend fun findByContentLike(pattern: String): List<EntryEntity>
+
+    // ── export / import / stats / review ──
+    @Query("SELECT * FROM entries WHERE status IN ('ACTIVE','ARCHIVED') ORDER BY created_at ASC")
+    suspend fun getAllExportable(): List<EntryEntity>
+
+    @Query("SELECT * FROM entry_tags") suspend fun getAllTags(): List<EntryTagEntity>
+
+    @Query("SELECT COUNT(*) FROM entries WHERE created_at = :ts AND content = :content") suspend fun countByContentAt(content: String, ts: Long): Int
+    @Query("SELECT COUNT(*) FROM entries WHERE content = :content AND status != 'PURGED'") suspend fun countByContent(content: String): Int
+
+    @Query("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime') AS day, COUNT(*) AS n FROM entries WHERE status IN ('ACTIVE','ARCHIVED') AND created_at >= :since GROUP BY day")
+    suspend fun activityByDay(since: Long): List<DayCount>
+
+    @Query("SELECT entry_type AS label, COUNT(*) AS n FROM entries WHERE status = 'ACTIVE' GROUP BY entry_type ORDER BY n DESC")
+    suspend fun typeCounts(): List<LabelCount>
+
+    @Query("SELECT COALESCE(SUM(LENGTH(content) - LENGTH(REPLACE(content, ' ', '')) + 1), 0) FROM entries WHERE status = 'ACTIVE'")
+    suspend fun totalWords(): Long
+
+    @Query("SELECT * FROM entries WHERE status = 'ACTIVE' AND created_at >= :start AND created_at < :end ORDER BY created_at ASC")
+    suspend fun getBetween(start: Long, end: Long): List<EntryEntity>
+
+    @Query("""SELECT c.label AS label, COUNT(*) AS n FROM concept_entry_relations r
+        JOIN concepts c ON c.concept_number = r.concept_number
+        JOIN entries e ON e.entry_number = r.entry_number
+        WHERE e.status = 'ACTIVE' AND e.created_at >= :start AND e.created_at < :end
+        GROUP BY c.concept_number ORDER BY n DESC LIMIT 8""")
+    suspend fun conceptsForRange(start: Long, end: Long): List<LabelCount>
+
+    @Query("SELECT * FROM entries WHERE status = 'ACTIVE' ORDER BY RANDOM() LIMIT 1")
+    suspend fun randomActive(): EntryEntity?
+
+    /** Older entries that share concepts with entry [n], most shared first. */
+    @Query("""SELECT e.* FROM entries e JOIN concept_entry_relations r ON r.entry_number = e.entry_number
+        WHERE e.status = 'ACTIVE' AND e.entry_number != :n
+          AND e.created_at < (SELECT created_at FROM entries WHERE entry_number = :n)
+          AND r.concept_number IN (SELECT concept_number FROM concept_entry_relations WHERE entry_number = :n)
+        GROUP BY e.entry_number ORDER BY COUNT(*) DESC, e.created_at DESC LIMIT :limit""")
+    suspend fun relatedOlder(n: Int, limit: Int): List<EntryEntity>
+
+    /** Old entries about concepts you've written about recently (random pick). */
+    @Query("""SELECT e.* FROM entries e JOIN concept_entry_relations r ON r.entry_number = e.entry_number
+        WHERE e.status = 'ACTIVE' AND e.created_at < :olderThan
+          AND r.concept_number IN (SELECT r2.concept_number FROM concept_entry_relations r2
+                JOIN entries e2 ON e2.entry_number = r2.entry_number WHERE e2.status = 'ACTIVE' AND e2.created_at >= :since)
+        GROUP BY e.entry_number ORDER BY RANDOM() LIMIT :limit""")
+    suspend fun resurface(since: Long, olderThan: Long, limit: Int): List<EntryEntity>
+
+    // ── bulk ──
+    @Query("UPDATE entries SET status = :status WHERE entry_number IN (:numbers)") suspend fun updateStatusBulk(numbers: List<Int>, status: String)
+    @Query("UPDATE entries SET is_pinned = :pinned WHERE entry_number IN (:numbers)") suspend fun setPinnedBulk(numbers: List<Int>, pinned: Boolean)
+    @Query("UPDATE entries SET entry_type = :type, last_modified_at = :ts WHERE entry_number IN (:numbers)") suspend fun setTypeBulk(numbers: List<Int>, type: String, ts: Long)
 
     // ── pin / type / tags / draft ──
     @Query("UPDATE entries SET is_pinned = :pinned WHERE entry_number = :n")
@@ -207,3 +280,8 @@ interface EntryDao {
     @Query("SELECT * FROM entries WHERE status = 'ACTIVE' ORDER BY created_at ASC LIMIT 1")
     suspend fun getOldestActive(): EntryEntity?
 }
+
+data class TagCount(val tag: String, val n: Int)
+
+data class DayCount(val day: String, val n: Int)
+data class LabelCount(val label: String, val n: Int)

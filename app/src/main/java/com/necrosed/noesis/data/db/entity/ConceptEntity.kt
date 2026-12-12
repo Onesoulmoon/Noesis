@@ -86,7 +86,19 @@ data class ConceptEntity(
     val createdAt: Long = System.currentTimeMillis(),
 
     @ColumnInfo(name = "last_updated_at")
-    val lastUpdatedAt: Long = System.currentTimeMillis()
+    val lastUpdatedAt: Long = System.currentTimeMillis(),
+
+    // User-written note about what this concept means to them
+    @ColumnInfo(name = "description")
+    val description: String = "",
+
+    // Other names for the same idea, "|"-separated (their stems/forms are also merged into stem/surface_forms for matching)
+    @ColumnInfo(name = "aliases")
+    val aliases: String = "",
+
+    // Created by the user rather than discovered by analysis
+    @ColumnInfo(name = "is_manual")
+    val isManual: Boolean = false
 )
 
 object PersistenceLevel {

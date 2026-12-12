@@ -49,7 +49,11 @@ data class Concept(
     val spanDays: Int,
     val recentCount14d: Int,
     val confidence: Int,
-    val relatedConcepts: List<RelatedConcept> = emptyList()
+    val relatedConcepts: List<RelatedConcept> = emptyList(),
+    val description: String = "",
+    val aliases: List<String> = emptyList(),
+    val isManual: Boolean = false,
+    val importance: Int = 0          // 0–100, a transparent heuristic (see ConceptRepository.importanceOf)
 )
 
 data class RelatedConcept(

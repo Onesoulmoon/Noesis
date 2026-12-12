@@ -34,6 +34,7 @@ enum class NoesisTab(val label: String, val symbol: String) {
     CAPTURE  ("CAPTURE",  "◈"),
     STREAM   ("STREAM",   "≡"),
     CONCEPTS ("CONCEPTS", "◎"),
+    GRAPH    ("GRAPH",    "✦"),
     ARCHIVE  ("ARCHIVE",  "◷"),
 }
 
@@ -66,13 +67,26 @@ fun MainScreen(viewModel: MainViewModel) {
                 androidx.compose.foundation.pager.HorizontalPager(
                     state = pagerState,
                     modifier = Modifier.weight(1f),
-                    beyondViewportPageCount = 1
+                    beyondViewportPageCount = 1,
+                    // The graph pans horizontally; keep the pager from stealing those drags (use the bottom bar to leave)
+                    userScrollEnabled = activeTab != NoesisTab.GRAPH
                 ) { page ->
                     when (NoesisTab.entries[page]) {
                         NoesisTab.CAPTURE  -> CaptureScreen(viewModel)
                         NoesisTab.STREAM   -> StreamScreen(viewModel)
                         NoesisTab.CONCEPTS -> ConceptsScreen(viewModel)
-                        NoesisTab.ARCHIVE  -> ArchiveScreen(viewModel)
+                        NoesisTab.GRAPH    -> GraphScreen(
+                            viewModel = viewModel,
+                            active = pagerState.currentPage == NoesisTab.GRAPH.ordinal,
+                            onOpenConcept = { n ->
+                                viewModel.openConcept(n)
+                                coroutineScope.launch { pagerState.animateScrollToPage(NoesisTab.CONCEPTS.ordinal) }
+                            }
+                        )
+                        NoesisTab.ARCHIVE  -> ArchiveScreen(viewModel, onOpenEntry = { n ->
+                            viewModel.openEntry(n)
+                            coroutineScope.launch { pagerState.animateScrollToPage(NoesisTab.STREAM.ordinal) }
+                        })
                     }
                 }
 

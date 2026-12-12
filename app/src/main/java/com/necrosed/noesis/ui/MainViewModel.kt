@@ -39,7 +39,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         EntryRepository(db.entryDao(), db.conceptDao(), db.compositionDao(), db)
     }
     private val conceptRepo: ConceptRepository by lazy {
-        ConceptRepository(db.conceptDao(), db.entryDao())
+        ConceptRepository(db.conceptDao(), db.entryDao(), db)
     }
 
     // ─── LOADING ────────────────────────────────────────────────
@@ -75,15 +75,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Incremental loading: start with one page, grow when the user nears the end of the list.
     private val _streamLimit = MutableStateFlow(PAGE_SIZE)
 
+    // Chip filters (type / tag / pinned / open / archived / date / sort). Typed operators are parsed on top of these.
+    private val _filters = MutableStateFlow(com.necrosed.noesis.search.StreamFilters())
+    val filters: StateFlow<com.necrosed.noesis.search.StreamFilters> = _filters.asStateFlow()
+    fun setFilters(f: com.necrosed.noesis.search.StreamFilters) { _filters.value = f; _streamLimit.value = PAGE_SIZE }
+
     @OptIn(kotlinx.coroutines.FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val entries: StateFlow<List<Entry>> = combine(_searchQuery.debounce(200), _streamLimit) { q, limit -> q to limit }
+    val entries: StateFlow<List<Entry>> = combine(_searchQuery.debounce(200), _filters, _streamLimit) { q, f, limit -> Triple(q, f, limit) }
         .distinctUntilChanged()
-        .flatMapLatest { (q, limit) ->
-            if (q.isBlank()) entryRepo.observeStream(limit)
-            else entryRepo.searchStream(q, limit)
-        }
+        .flatMapLatest { (q, f, limit) -> entryRepo.observeSearch(com.necrosed.noesis.search.SearchParser.merge(q, f), limit) }
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val topTags = entryRepo.observeTopTags()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val searchHistory: StateFlow<List<String>> = entryRepo.observeSearchHistory()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val recentEntries: StateFlow<List<Entry>> = entryRepo.observeRecent()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun clearSearchHistory() { viewModelScope.launch(Dispatchers.IO) { entryRepo.clearSearchHistory() } }
+
+    /** Remember a search once the user has paused on it (not every keystroke). */
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
+    private fun startSearchHistoryRecorder() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _searchQuery.debounce(1500).filter { it.trim().length >= 2 }.distinctUntilChanged()
+                .collect { entryRepo.recordSearch(it) }
+        }
+    }
+
+    // ── Multi-select (long-press an entry) ──
+    private val _selection = MutableStateFlow<Set<Int>>(emptySet())
+    val selection: StateFlow<Set<Int>> = _selection.asStateFlow()
+    fun toggleSelect(n: Int) { _selection.value = _selection.value.let { if (n in it) it - n else it + n } }
+    fun selectAllVisible() { _selection.value = entries.value.map { it.entryNumber }.toSet() }
+    fun clearSelection() { _selection.value = emptySet() }
+
+    private fun bulk(block: suspend (List<Int>) -> Unit) {
+        val sel = _selection.value.toList()
+        if (sel.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) { block(sel); _selection.value = emptySet() }
+    }
+    fun bulkArchive() = bulk { entryRepo.archiveMany(it) }
+    fun bulkRestore() = bulk { entryRepo.restoreMany(it) }
+    fun bulkPin(pinned: Boolean) = bulk { entryRepo.pinMany(it, pinned) }
+    fun bulkSetType(type: String) = bulk { entryRepo.setTypeMany(it, type) }
+    fun bulkPurge() = bulk { entryRepo.purgeMany(it) }
+
+    // Swipe actions on a single row
+    fun swipePin(n: Int, pinned: Boolean) { viewModelScope.launch(Dispatchers.IO) { entryRepo.pinMany(listOf(n), pinned) } }
+    fun swipeArchive(n: Int) { viewModelScope.launch(Dispatchers.IO) { entryRepo.archiveMany(listOf(n)) } }
+    fun swipeRestore(n: Int) { viewModelScope.launch(Dispatchers.IO) { entryRepo.restoreMany(listOf(n)) } }
 
     /** Total active entries (independent of how many pages are loaded). */
     val activeCount: StateFlow<Int> = entryRepo.observeActiveCount()
@@ -94,16 +137,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_streamLimit.value <= entries.value.size) _streamLimit.value += PAGE_SIZE
     }
 
-    // Recent entries for home screen preview (last 5)
-    val recentEntries: StateFlow<List<Entry>> = entries
-        .map { it.take(5) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     // ─── CONCEPTS ───────────────────────────────────────────────
 
     val concepts: StateFlow<List<Concept>> = conceptRepo
         .observeAllRanked()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Search + sort for the concept list
+    enum class ConceptSort(val label: String) { IMPORTANCE("IMPORTANCE"), FREQUENCY("FREQUENCY"), RECENT("RECENT"), ALPHA("A–Z") }
+    private val _conceptQuery = MutableStateFlow("")
+    val conceptQuery: StateFlow<String> = _conceptQuery.asStateFlow()
+    private val _conceptSort = MutableStateFlow(ConceptSort.IMPORTANCE)
+    val conceptSort: StateFlow<ConceptSort> = _conceptSort.asStateFlow()
+    fun setConceptQuery(q: String) { _conceptQuery.value = q }
+    fun cycleConceptSort() { _conceptSort.value = ConceptSort.values()[(_conceptSort.value.ordinal + 1) % ConceptSort.values().size] }
+
+    val visibleConcepts: StateFlow<List<Concept>> = combine(concepts, _conceptQuery, _conceptSort) { list, q, sort ->
+        val needle = q.trim().lowercase()
+        val filtered = if (needle.isEmpty()) list else list.filter { c ->
+            c.label.lowercase().contains(needle) || c.aliases.any { it.lowercase().contains(needle) } || c.description.lowercase().contains(needle)
+        }
+        when (sort) {
+            ConceptSort.IMPORTANCE -> filtered.sortedByDescending { it.importance }
+            ConceptSort.FREQUENCY  -> filtered.sortedByDescending { it.observationCount }
+            ConceptSort.RECENT     -> filtered.sortedByDescending { it.lastObserved }
+            ConceptSort.ALPHA      -> filtered.sortedBy { it.label.lowercase() }
+        }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val significantConcepts: StateFlow<List<Concept>> = conceptRepo
         .observeSignificant()
@@ -181,6 +241,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         observeStats()
         startComposeWorker()
         startDraftAutosave()
+        startSearchHistoryRecorder()
         viewModelScope.launch(Dispatchers.IO) { try { entryRepo.backfillTags() } catch (_: Exception) {} }
     }
 
@@ -241,6 +302,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _selectedEntryRelated = MutableStateFlow<List<Entry>>(emptyList())
+    val selectedEntryRelated: StateFlow<List<Entry>> = _selectedEntryRelated.asStateFlow()
+
     // Pin / type / tags for the open entry
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val selectedEntryTags: StateFlow<List<String>> = _selectedEntry
@@ -287,7 +351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // if the local model is installed — otherwise there is nothing to run).
                 viewModelScope.launch(Dispatchers.IO) {
                     try { entryRepo.analyzeCapturedEntry(number) } catch (_: Exception) { /* analysis is best-effort */ }
-                    if (_modelStatus.value is ModelStatus.Ready) enqueueCompose(number, _selectedRole.value, "default")
+                    if (_modelStatus.value is ModelStatus.Ready && com.necrosed.noesis.ai.AiSettings.autoCompose(getApplication())) enqueueCompose(number, _selectedRole.value, "default")
                 }
             } catch (e: Exception) {
                 // Nothing is lost: put the text back (the draft is still saved too)
@@ -408,9 +472,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openEntry(entryNumber: Int) {
         viewModelScope.launch(Dispatchers.IO) {
+            entryRepo.touchRecent(entryNumber)
             _selectedEntry.value = entryRepo.getEntry(entryNumber)
             _selectedEntryRevisions.value = entryRepo.getRevisions(entryNumber)
             _selectedComposition.value = entryRepo.getComposition(entryNumber)
+            _selectedEntryRelated.value = entryRepo.relatedOlder(entryNumber)
         }
     }
 
@@ -452,17 +518,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ─── CONCEPT ACTIONS ────────────────────────────────────────
 
+    // Concept graph (loaded when the Graph tab is opened)
+    private val _graphData = MutableStateFlow<ConceptRepository.GraphData?>(null)
+    val graphData: StateFlow<ConceptRepository.GraphData?> = _graphData.asStateFlow()
+    fun loadGraph() { viewModelScope.launch(Dispatchers.IO) { _graphData.value = conceptRepo.graphData() } }
+
+    private val _selectedConceptFrequency = MutableStateFlow<List<Int>>(emptyList())
+    val selectedConceptFrequency: StateFlow<List<Int>> = _selectedConceptFrequency.asStateFlow()
+    private val _linkResults = MutableStateFlow<List<Entry>>(emptyList())
+    val linkResults: StateFlow<List<Entry>> = _linkResults.asStateFlow()
+    private val _conceptMessage = MutableStateFlow<String?>(null)
+    val conceptMessage: StateFlow<String?> = _conceptMessage.asStateFlow()
+    fun clearConceptMessage() { _conceptMessage.value = null }
+
     fun openConcept(conceptNumber: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             _selectedConcept.value = conceptRepo.getConcept(conceptNumber)
-            _selectedConceptEntries.value =
-                conceptRepo.getEntriesForConcept(conceptNumber)
+            _selectedConceptEntries.value = conceptRepo.getEntriesForConcept(conceptNumber)
+            _selectedConceptFrequency.value = conceptRepo.frequencyByMonth(conceptNumber)
         }
     }
 
     fun clearSelectedConcept() {
         _selectedConcept.value = null
         _selectedConceptEntries.value = emptyList()
+        _selectedConceptFrequency.value = emptyList()
+        _linkResults.value = emptyList()
+    }
+
+    private fun conceptEdit(reopen: Int?, block: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try { block() } catch (e: Exception) { _conceptMessage.value = e.message ?: "That didn't work" }
+            if (reopen != null) openConcept(reopen)
+        }
+    }
+
+    fun createConcept(label: String, description: String) = conceptEdit(null) {
+        val n = conceptRepo.createManual(label, description)
+        if (n == null) _conceptMessage.value = "Name too short, or a concept with that name already exists"
+        else openConcept(n)
+    }
+    fun renameConcept(n: Int, label: String) = conceptEdit(n) { if (!conceptRepo.rename(n, label)) _conceptMessage.value = "Name too short" }
+    fun setConceptDescription(n: Int, text: String) = conceptEdit(n) { conceptRepo.setDescription(n, text) }
+    fun addConceptAlias(n: Int, alias: String) = conceptEdit(n) { if (!conceptRepo.addAlias(n, alias)) _conceptMessage.value = "Alias too short" }
+    fun removeConceptAlias(n: Int, alias: String) = conceptEdit(n) { conceptRepo.removeAlias(n, alias) }
+    fun mergeConcept(from: Int, into: Int) = conceptEdit(null) { if (conceptRepo.merge(from, into)) openConcept(into) }
+    fun deleteConcept(n: Int) = conceptEdit(null) { conceptRepo.deleteConcept(n); clearSelectedConcept() }
+    fun linkEntryToConcept(n: Int, entryNumber: Int) = conceptEdit(n) { conceptRepo.linkEntry(n, entryNumber) }
+    fun unlinkEntryFromConcept(n: Int, entryNumber: Int) = conceptEdit(n) { conceptRepo.unlinkEntry(n, entryNumber) }
+
+    fun searchLinkCandidates(q: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _linkResults.value = if (q.isBlank()) emptyList()
+            else entryRepo.observeSearch(com.necrosed.noesis.search.SearchParser.parse(q), 15).first()
+        }
     }
 
     override fun onCleared() {

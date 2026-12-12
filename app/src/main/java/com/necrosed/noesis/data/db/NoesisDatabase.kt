@@ -35,8 +35,8 @@ import com.necrosed.noesis.security.KeystoreManager
         ConceptEntryRelationEntity::class,
         CompositionEntity::class,
         CompositionSectionEntity::class,
-        CompositionQuestionEntity::class, EntryTagEntity::class, DraftEntity::class],
-    version = 6,
+        CompositionQuestionEntity::class, EntryTagEntity::class, DraftEntity::class, SearchHistoryEntity::class, RecentEntryEntity::class],
+    version = 8,
     exportSchema = true
 )
 abstract class NoesisDatabase : RoomDatabase() {
@@ -89,6 +89,21 @@ abstract class NoesisDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS search_history (query TEXT NOT NULL, searched_at INTEGER NOT NULL, PRIMARY KEY(query))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS recent_entries (entry_number INTEGER NOT NULL, accessed_at INTEGER NOT NULL, PRIMARY KEY(entry_number))")
+            }
+        }
+
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE concepts ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE concepts ADD COLUMN aliases TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE concepts ADD COLUMN is_manual INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         private const val DB_NAME = "noesis_archive.db"
 
         @Volatile
@@ -116,7 +131,7 @@ abstract class NoesisDatabase : RoomDatabase() {
                 DB_NAME
             )
                 .openHelperFactory(factory)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
         }
     }

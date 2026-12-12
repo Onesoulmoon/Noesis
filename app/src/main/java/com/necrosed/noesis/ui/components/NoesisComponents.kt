@@ -170,19 +170,22 @@ fun ConceptStrengthBar(
 // ─── ENTRY CARD ─────────────────────────────────────────────────
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun EntryCard(
     entry: Entry,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    showConcepts: Boolean = true
+    showConcepts: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    selected: Boolean = false
 ) {
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(NoesisPanel)
-            .border(Dp(0.5f), BorderLight)
+            .border(if (selected) Dp(1.5f) else Dp(0.5f), if (selected) NoesisViolet else BorderLight)
             .manuscriptCorners(color = BorderMid)
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .then(if (onClick != null) Modifier.combinedClickable(onClick = { onClick() }, onLongClick = onLongClick) else Modifier)
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
 

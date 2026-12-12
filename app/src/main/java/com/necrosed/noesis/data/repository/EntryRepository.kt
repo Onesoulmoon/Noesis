@@ -91,6 +91,27 @@ class EntryRepository(
         return entryNumber
     }
 
+    /** Adds an entry from a backup or an imported file, keeping its original dates. Returns null if it already exists. */
+    suspend fun importEntry(
+        content: String, createdAt: Long, modifiedAt: Long, status: String, language: String?,
+        unresolved: Boolean?, type: String?, pinned: Boolean, dedupeByTime: Boolean
+    ): Int? {
+        val text = content.trim()
+        if (text.isBlank()) return null
+        val exists = if (dedupeByTime) entryDao.countByContentAt(text, createdAt) > 0 else entryDao.countByContent(text) > 0
+        if (exists) return null
+        val number = entryDao.nextEntryNumber()
+        val lang = language?.takeIf { it.isNotBlank() && it != "unknown" } ?: detectLanguage(text)
+        val open = unresolved ?: textAnalyzer.isUnresolved(text)
+        entryDao.insertEntry(EntryEntity(
+            entryNumber = number, content = text, status = if (status == EntryStatus.ARCHIVED) EntryStatus.ARCHIVED else EntryStatus.ACTIVE,
+            language = lang, isUnresolved = open, createdAt = createdAt, lastModifiedAt = modifiedAt,
+            entryType = resolveType(type, text, open), isPinned = pinned
+        ))
+        saveTags(number, text)
+        return number
+    }
+
     /** The user's choice wins. Otherwise: a lone URL is research, an open question is a question. */
     private fun resolveType(chosen: String?, content: String, isUnresolved: Boolean): String {
         if (chosen != null) return EntryType.normalize(chosen)
@@ -110,6 +131,33 @@ class EntryRepository(
         if (entryDao.countTags() > 0) return
         entryDao.getAllActive().forEach { saveTags(it.entryNumber, it.content) }
     }
+
+    /** Older entries that share concepts with this one — "you've thought about this before". */
+    suspend fun relatedOlder(entryNumber: Int, limit: Int = 4): List<Entry> =
+        entryDao.relatedOlder(entryNumber, limit).map { it.toDomain(emptyList()) }
+
+    // ── search / history / recents / bulk ──
+    fun observeSearch(spec: com.necrosed.noesis.search.SearchSpec, limit: Int): Flow<List<Entry>> =
+        entryDao.searchRaw(com.necrosed.noesis.search.SearchSql.build(spec, limit)).map { list -> list.map { it.toDomain(emptyList()) } }
+
+    fun observeTopTags(limit: Int = 20) = entryDao.observeTopTags(limit)
+    fun observeSearchHistory(): Flow<List<String>> = entryDao.observeSearchHistory(8)
+
+    suspend fun recordSearch(q: String) {
+        entryDao.upsertSearch(SearchHistoryEntity(q.trim(), System.currentTimeMillis())); entryDao.trimSearchHistory()
+    }
+    suspend fun clearSearchHistory() = entryDao.clearSearchHistory()
+
+    suspend fun touchRecent(n: Int) { entryDao.touchRecent(RecentEntryEntity(n, System.currentTimeMillis())); entryDao.trimRecent() }
+    fun observeRecent(): Flow<List<Entry>> = entryDao.observeRecent(6).map { list -> list.map { it.toDomain(emptyList()) } }
+
+    suspend fun archiveMany(numbers: List<Int>) { if (numbers.isNotEmpty()) entryDao.updateStatusBulk(numbers, EntryStatus.ARCHIVED) }
+    suspend fun restoreMany(numbers: List<Int>) { if (numbers.isNotEmpty()) entryDao.updateStatusBulk(numbers, EntryStatus.ACTIVE) }
+    suspend fun pinMany(numbers: List<Int>, pinned: Boolean) { if (numbers.isNotEmpty()) entryDao.setPinnedBulk(numbers, pinned) }
+    suspend fun setTypeMany(numbers: List<Int>, type: String) {
+        if (numbers.isNotEmpty()) entryDao.setTypeBulk(numbers, EntryType.normalize(type), System.currentTimeMillis())
+    }
+    suspend fun purgeMany(numbers: List<Int>) { numbers.forEach { purgeEntry(it) } }
 
     suspend fun setPinned(entryNumber: Int, pinned: Boolean) = entryDao.setPinned(entryNumber, pinned)
 

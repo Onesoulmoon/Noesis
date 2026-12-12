@@ -34,7 +34,22 @@ import kotlin.math.roundToInt
 fun ConceptDetailScreen(
     concept: Concept,
     sourceEntries: List<Entry>,
-    onClose: () -> Unit
+    frequency: List<Int>,
+    allConcepts: List<Concept>,
+    linkResults: List<Entry>,
+    message: String?,
+    onClose: () -> Unit,
+    onOpenConcept: (Int) -> Unit,
+    onDescription: (String) -> Unit,
+    onAddAlias: (String) -> Unit,
+    onRemoveAlias: (String) -> Unit,
+    onRename: (String) -> Unit,
+    onMerge: (Int) -> Unit,
+    onDelete: () -> Unit,
+    onSearchLink: (String) -> Unit,
+    onLink: (Int) -> Unit,
+    onUnlink: (Int) -> Unit,
+    onDismissMessage: () -> Unit
 ) {
     val accentColor = persistenceLevelColor(concept.persistenceLevel)
 
@@ -65,6 +80,9 @@ fun ConceptDetailScreen(
         item {
             ConceptIdentityBlock(concept = concept, accentColor = accentColor)
         }
+
+        // ── PROFILE: importance, meaning, aliases, frequency ────
+        item { ConceptProfilePanels(concept, frequency, onDescription, onAddAlias, onRemoveAlias) }
 
         // ── EVOLUTION TIMELINE ──────────────────────────────────
         if (sourceEntries.isNotEmpty()) {
@@ -125,7 +143,11 @@ fun ConceptDetailScreen(
         } else {
             items(sourceEntries, key = { it.entryNumber }) { entry ->
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
-                    SourceEntryRow(entry = entry, accentColor = accentColor)
+                    Column {
+                        SourceEntryRow(entry = entry, accentColor = accentColor)
+                        Text("UNLINK FROM THIS CONCEPT", style = NoesisMicro.copy(color = NoesisGhostText),
+                            modifier = Modifier.clickable { onUnlink(entry.entryNumber) }.padding(horizontal = 4.dp, vertical = 4.dp))
+                    }
                 }
             }
         }
@@ -140,9 +162,15 @@ fun ConceptDetailScreen(
             }
             items(concept.relatedConcepts) { related ->
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
-                    RelatedConceptRow(related = related)
+                    Box(Modifier.clickable { onOpenConcept(related.conceptNumber) }) { RelatedConceptRow(related = related) }
                 }
             }
+        }
+
+        // ── MANAGE ──────────────────────────────────────────────
+        item {
+            ConceptManagePanel(concept, allConcepts, sourceEntries, linkResults, message,
+                onRename, onMerge, onDelete, onSearchLink, onLink, onDismissMessage)
         }
 
         item { Spacer(Modifier.height(80.dp)) }

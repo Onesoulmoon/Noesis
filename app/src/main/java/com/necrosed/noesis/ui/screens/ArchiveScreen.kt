@@ -23,8 +23,29 @@ import com.necrosed.noesis.ui.theme.*
 // thresholds, and operational notes. No analytics. No cloud.
 // ═══════════════════════════════════════════════════════════════
 
+/** Archive tab: OVERVIEW (statistics & configuration), REVIEW (daily review, resurfacing, activity), DATA (appearance, AI, export, backup). */
 @Composable
-fun ArchiveScreen(viewModel: MainViewModel) {
+fun ArchiveScreen(viewModel: MainViewModel, onOpenEntry: (Int) -> Unit) {
+    var sub by remember { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("OVERVIEW", "REVIEW", "DATA & SETTINGS").forEachIndexed { i, l ->
+                Text(l, style = NoesisMicro.copy(color = if (sub == i) NoesisViolet else NoesisGrayDim),
+                    modifier = Modifier.border(Dp(0.5f), if (sub == i) NoesisViolet else NoesisGhostText).clickable { sub = i }.padding(horizontal = 10.dp, vertical = 6.dp))
+            }
+        }
+        Box(Modifier.weight(1f)) {
+            when (sub) {
+                0 -> ArchiveOverview(viewModel)
+                1 -> ReviewScreen(onOpenEntry)
+                else -> DataScreen(viewModel)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchiveOverview(viewModel: MainViewModel) {
     val window by viewModel.window.collectAsStateWithLifecycle()
     val stats  by viewModel.stats.collectAsStateWithLifecycle()
     val modelStatus by viewModel.modelStatus.collectAsStateWithLifecycle()

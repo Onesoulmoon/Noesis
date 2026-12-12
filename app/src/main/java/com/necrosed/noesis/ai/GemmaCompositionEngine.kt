@@ -48,7 +48,6 @@ class GemmaCompositionEngine(context: Context) {
 
     val isLoaded: Boolean get() = engine != null
 
-    private companion object { const val IDLE_RELEASE_MS = 120_000L }
 
     suspend fun compose(
         rawThought: String,
@@ -99,7 +98,9 @@ class GemmaCompositionEngine(context: Context) {
 
     private fun scheduleIdleRelease() {
         idleJob?.cancel()
-        idleJob = scope.launch { delay(IDLE_RELEASE_MS); release() }
+        val minutes = AiSettings.idleMinutes(appContext)
+        if (minutes <= 0) return                       // keep loaded until the system asks for memory
+        idleJob = scope.launch { delay(minutes * 60_000L); release() }
     }
 
     private fun closeQuietly() {
@@ -117,7 +118,7 @@ class GemmaCompositionEngine(context: Context) {
             try { e.initialize() } catch (t: Throwable) { try { e.close() } catch (_: Throwable) {}; throw t }
             return e
         }
-        if (!gpuFailed) {
+        if (!gpuFailed && !AiSettings.cpuOnly(appContext)) {
             try { return build(Backend.GPU()) } catch (_: Throwable) {
                 // GPU availability is device-dependent. Fall back to CPU without
                 // sending the thought anywhere — and don't pay for a failed GPU init again.

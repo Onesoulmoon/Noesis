@@ -35,7 +35,8 @@ class ForceDirectedLayout(
         edges: List<GraphEdge>,
         iterations: Int = 150,
         boundsWidth: Float = 1000f,
-        boundsHeight: Float = 1000f
+        boundsHeight: Float = 1000f,
+        seed: Int = 0
     ): List<GraphNode> = withContext(Dispatchers.Default) {
         val n = nodes.size
         if (n == 0) return@withContext emptyList()
@@ -49,17 +50,17 @@ class ForceDirectedLayout(
         val radius = min(boundsWidth, boundsHeight) * 0.4f
         nodes.forEachIndexed { i, nd ->
             if (nd.position == Offset.Zero) {
-                val a = (2.0 * PI * i / n).toFloat()
+                val a = (2.0 * PI * i / n + seed * 0.37).toFloat()
                 x[i] = cx + radius * cos(a); y[i] = cy + radius * sin(a)
             } else { x[i] = nd.position.x; y[i] = nd.position.y }
         }
 
         // Resolve edges to index pairs once
-        val ea = IntArray(edges.size); val eb = IntArray(edges.size); var ec = 0
+        val ea = IntArray(edges.size); val eb = IntArray(edges.size); val ew = FloatArray(edges.size); var ec = 0
         for (e in edges) {
             val a = index[e.fromId] ?: continue
             val b = index[e.toId] ?: continue
-            if (a != b) { ea[ec] = a; eb[ec] = b; ec++ }
+            if (a != b) { ea[ec] = a; eb[ec] = b; ew[ec] = 0.5f + e.strength; ec++ }   // stronger links pull closer
         }
 
         for (iter in 0 until iterations) {
@@ -82,8 +83,9 @@ class ForceDirectedLayout(
             for (k in 0 until ec) {
                 val a = ea[k]; val b = eb[k]
                 val dx = x[a] - x[b]; val dy = y[a] - y[b]
-                fx[a] -= dx * attractionStrength; fy[a] -= dy * attractionStrength
-                fx[b] += dx * attractionStrength; fy[b] += dy * attractionStrength
+                val pull = attractionStrength * ew[k]
+                fx[a] -= dx * pull; fy[a] -= dy * pull
+                fx[b] += dx * pull; fy[b] += dy * pull
             }
             // Mild pull to centre keeps disconnected components on screen
             var moved = 0f

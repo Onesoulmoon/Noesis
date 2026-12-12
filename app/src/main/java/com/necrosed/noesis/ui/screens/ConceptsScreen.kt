@@ -29,7 +29,14 @@ import com.necrosed.noesis.ui.theme.*
 
 @Composable
 fun ConceptsScreen(viewModel: MainViewModel) {
-    val concepts        by viewModel.concepts.collectAsStateWithLifecycle()
+    val concepts        by viewModel.visibleConcepts.collectAsStateWithLifecycle()
+    val allConcepts     by viewModel.concepts.collectAsStateWithLifecycle()
+    val conceptQuery    by viewModel.conceptQuery.collectAsStateWithLifecycle()
+    val conceptSort     by viewModel.conceptSort.collectAsStateWithLifecycle()
+    val conceptMessage  by viewModel.conceptMessage.collectAsStateWithLifecycle()
+    var creating        by remember { mutableStateOf(false) }
+    var newName         by remember { mutableStateOf("") }
+    var newDesc         by remember { mutableStateOf("") }
     val persistentIdeas by viewModel.persistentDashboardConcepts.collectAsStateWithLifecycle()
     val selectedConcept by viewModel.selectedConcept.collectAsStateWithLifecycle()
     val window          by viewModel.window.collectAsStateWithLifecycle()
@@ -39,10 +46,26 @@ fun ConceptsScreen(viewModel: MainViewModel) {
         androidx.activity.compose.BackHandler {
             viewModel.clearSelectedConcept()
         }
+        val n = selectedConcept!!.conceptNumber
         ConceptDetailScreen(
             concept        = selectedConcept!!,
             sourceEntries  = viewModel.selectedConceptEntries.collectAsStateWithLifecycle().value,
-            onClose        = viewModel::clearSelectedConcept
+            frequency      = viewModel.selectedConceptFrequency.collectAsStateWithLifecycle().value,
+            allConcepts    = allConcepts,
+            linkResults    = viewModel.linkResults.collectAsStateWithLifecycle().value,
+            message        = conceptMessage,
+            onClose        = viewModel::clearSelectedConcept,
+            onOpenConcept  = viewModel::openConcept,
+            onDescription  = { viewModel.setConceptDescription(n, it) },
+            onAddAlias     = { viewModel.addConceptAlias(n, it) },
+            onRemoveAlias  = { viewModel.removeConceptAlias(n, it) },
+            onRename       = { viewModel.renameConcept(n, it) },
+            onMerge        = { viewModel.mergeConcept(n, it) },
+            onDelete       = { viewModel.deleteConcept(n) },
+            onSearchLink   = viewModel::searchLinkCandidates,
+            onLink         = { viewModel.linkEntryToConcept(n, it) },
+            onUnlink       = { viewModel.unlinkEntryFromConcept(n, it) },
+            onDismissMessage = viewModel::clearConceptMessage
         )
         return
     }
@@ -57,6 +80,43 @@ fun ConceptsScreen(viewModel: MainViewModel) {
                 title    = "NOETIC ANALYSIS",
                 subtitle = "${concepts.size} CONCEPTS IDENTIFIED"
             )
+        }
+
+        // ── SEARCH · SORT · NEW ─────────────────────────────────
+        item {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.fillMaxWidth().border(Dp(0.5f), NoesisGhostText).padding(12.dp)) {
+                    androidx.compose.foundation.text.BasicTextField(
+                        value = conceptQuery, onValueChange = viewModel::setConceptQuery, singleLine = true,
+                        textStyle = NoesisInput, cursorBrush = androidx.compose.ui.graphics.SolidColor(NoesisViolet),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner -> if (conceptQuery.isEmpty()) Text("search concepts, aliases, descriptions", style = NoesisInput.copy(color = NoesisGhostText)); inner() }
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("SORT: ${conceptSort.label}", style = NoesisMicro.copy(color = NoesisVioletDim), modifier = Modifier.clickable { viewModel.cycleConceptSort() }.padding(vertical = 4.dp))
+                    Text(if (creating) "✕ CANCEL" else "+ NEW CONCEPT", style = NoesisMicro.copy(color = NoesisViolet), modifier = Modifier.clickable { creating = !creating }.padding(vertical = 4.dp))
+                }
+                conceptMessage?.let { Text(it, style = NoesisMicro.copy(color = NoesisWarning), modifier = Modifier.clickable { viewModel.clearConceptMessage() }) }
+                if (creating) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.fillMaxWidth().border(Dp(0.5f), NoesisGhostText).padding(12.dp)) {
+                            androidx.compose.foundation.text.BasicTextField(value = newName, onValueChange = { newName = it }, singleLine = true,
+                                textStyle = NoesisInput, cursorBrush = androidx.compose.ui.graphics.SolidColor(NoesisViolet), modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner -> if (newName.isEmpty()) Text("concept name", style = NoesisInput.copy(color = NoesisGhostText)); inner() })
+                        }
+                        Box(Modifier.fillMaxWidth().border(Dp(0.5f), NoesisGhostText).padding(12.dp)) {
+                            androidx.compose.foundation.text.BasicTextField(value = newDesc, onValueChange = { newDesc = it },
+                                textStyle = NoesisInput, cursorBrush = androidx.compose.ui.graphics.SolidColor(NoesisViolet), modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner -> if (newDesc.isEmpty()) Text("what it means to you (optional)", style = NoesisInput.copy(color = NoesisGhostText)); inner() })
+                        }
+                        Text("CREATE · links existing entries that mention it", style = NoesisMicro.copy(color = NoesisViolet),
+                            modifier = Modifier.border(Dp(0.5f), NoesisViolet).clickable {
+                                if (newName.isNotBlank()) { viewModel.createConcept(newName, newDesc); newName = ""; newDesc = ""; creating = false }
+                            }.padding(horizontal = 10.dp, vertical = 6.dp))
+                    }
+                }
+            }
         }
 
         // ── WINDOW SELECTOR ─────────────────────────────────────
@@ -98,7 +158,7 @@ fun ConceptsScreen(viewModel: MainViewModel) {
             Spacer(Modifier.height(4.dp))
             NoesisSectionHeader(
                 title    = "RECURRING SUBJECTS",
-                subtitle = "ORDERED BY OBSERVATION FREQUENCY"
+                subtitle = "SORTED BY ${conceptSort.label}"
             )
         }
 

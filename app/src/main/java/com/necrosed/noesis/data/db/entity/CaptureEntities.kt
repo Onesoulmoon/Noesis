@@ -40,3 +40,17 @@ data class DraftEntity(
     @ColumnInfo(name = "entry_type") val entryType: String?,
     @ColumnInfo(name = "updated_at") val updatedAt: Long
 )
+
+/** Recent searches (kept in the encrypted database, newest first, capped at 30). */
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey @ColumnInfo(name = "query") val query: String,
+    @ColumnInfo(name = "searched_at") val searchedAt: Long
+)
+
+/** Entries opened recently. */
+@Entity(tableName = "recent_entries")
+data class RecentEntryEntity(
+    @PrimaryKey @ColumnInfo(name = "entry_number") val entryNumber: Int,
+    @ColumnInfo(name = "accessed_at") val accessedAt: Long
+)

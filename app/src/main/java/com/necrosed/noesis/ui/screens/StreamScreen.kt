@@ -36,11 +36,19 @@ import com.necrosed.noesis.ui.theme.*
 // Full entry list with search. Tap an entry for detail view.
 // ═══════════════════════════════════════════════════════════════
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun StreamScreen(viewModel: MainViewModel) {
     val entries       by viewModel.entries.collectAsStateWithLifecycle()
     val totalCount    by viewModel.activeCount.collectAsStateWithLifecycle()
     val searchQuery   by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val filters       by viewModel.filters.collectAsStateWithLifecycle()
+    val topTags       by viewModel.topTags.collectAsStateWithLifecycle()
+    val history       by viewModel.searchHistory.collectAsStateWithLifecycle()
+    val recent        by viewModel.recentEntries.collectAsStateWithLifecycle()
+    val selection     by viewModel.selection.collectAsStateWithLifecycle()
+    val selectionMode = selection.isNotEmpty()
+    val archivedView  = filters.archived || com.necrosed.noesis.search.SearchParser.parse(searchQuery).archived
     val selectedEntry by viewModel.selectedEntry.collectAsStateWithLifecycle()
     val composition   by viewModel.selectedComposition.collectAsStateWithLifecycle()
     val compositionStatus by viewModel.compositionStatus.collectAsStateWithLifecycle()
@@ -66,6 +74,8 @@ fun StreamScreen(viewModel: MainViewModel) {
             onSaveComposition = viewModel::saveComposition,
             onClose   = viewModel::clearSelectedEntry,
             tags = viewModel.selectedEntryTags.collectAsStateWithLifecycle().value,
+            related = viewModel.selectedEntryRelated.collectAsStateWithLifecycle().value,
+            onOpenRelated = viewModel::openEntry,
             onTogglePin = { viewModel.togglePin(selectedEntry!!.entryNumber) },
             onSetType = { t -> viewModel.setEntryType(selectedEntry!!.entryNumber, t) },
             onToggleUnresolved = { viewModel.toggleUnresolved(selectedEntry!!.entryNumber) },
@@ -87,11 +97,24 @@ fun StreamScreen(viewModel: MainViewModel) {
     }
     LaunchedEffect(nearEnd, entries.size) { if (nearEnd) viewModel.loadMoreEntries() }
 
+    if (selectionMode) BackHandler { viewModel.clearSelection() }
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().noesisScanlines(),
         verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
+        if (selectionMode) {
+            stickyHeader {
+                SelectionBar(
+                    count = selection.size, archivedView = archivedView,
+                    onSelectAll = viewModel::selectAllVisible, onCancel = viewModel::clearSelection,
+                    onPin = { viewModel.bulkPin(true) }, onUnpin = { viewModel.bulkPin(false) },
+                    onArchiveOrRestore = { if (archivedView) viewModel.bulkRestore() else viewModel.bulkArchive() },
+                    onSetType = viewModel::bulkSetType, onPurge = viewModel::bulkPurge
+                )
+            }
+        }
         item {
             NoesisSectionHeader(
                 title    = "ARCHIVE STREAM",
@@ -101,26 +124,41 @@ fun StreamScreen(viewModel: MainViewModel) {
 
         // Search field
         item {
-            SearchField(
+            StreamSearchField(
                 query    = searchQuery,
                 onQuery  = viewModel::setSearchQuery,
+                history  = history,
+                onClearHistory = viewModel::clearSearchHistory,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             )
         }
 
+        item {
+            StreamFilterPanel(filters = filters, onChange = viewModel::setFilters, topTags = topTags,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+        }
+        if (searchQuery.isBlank() && filters.activeCount == 0) item {
+            RecentEntriesStrip(recent, onOpen = viewModel::openEntry, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+        }
+
         if (entries.isEmpty()) {
             item {
+                val filtering = searchQuery.isNotBlank() || filters.activeCount > 0
                 NoesisEmptyState(
-                    title    = "ARCHIVE EMPTY",
-                    subtitle = "No records match the current query.\nCapture a thought to begin."
+                    title    = if (filtering) "NO MATCHES" else "ARCHIVE EMPTY",
+                    subtitle = if (filtering) "Nothing matches the current search and filters." else "Capture a thought to begin."
                 )
             }
         } else {
             items(entries, key = { it.entryNumber }, contentType = { "entry" }) { entry ->
                 Box(Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
-                    EntryCard(
-                        entry   = entry,
-                        onClick = { viewModel.openEntry(entry.entryNumber) }
+                    SwipeEntryRow(
+                        entry = entry, archivedView = archivedView,
+                        selectionMode = selectionMode, selected = entry.entryNumber in selection,
+                        onClick = { if (selectionMode) viewModel.toggleSelect(entry.entryNumber) else viewModel.openEntry(entry.entryNumber) },
+                        onLongClick = { viewModel.toggleSelect(entry.entryNumber) },
+                        onPinToggle = { viewModel.swipePin(entry.entryNumber, !entry.isPinned) },
+                        onArchiveOrRestore = { if (archivedView) viewModel.swipeRestore(entry.entryNumber) else viewModel.swipeArchive(entry.entryNumber) }
                     )
                 }
             }
@@ -502,6 +540,8 @@ private fun EntryDetailPanel(
     onSaveComposition: (Composition) -> Unit,
     onClose: () -> Unit,
     tags: List<String>,
+    related: List<Entry>,
+    onOpenRelated: (Int) -> Unit,
     onTogglePin: () -> Unit,
     onSetType: (String) -> Unit,
     onToggleUnresolved: () -> Unit,
@@ -675,6 +715,20 @@ private fun EntryDetailPanel(
                 }
                 if (tags.isNotEmpty()) {
                     Text(tags.joinToString("  ") { "#$it" }, style = NoesisMicro.copy(color = NoesisVioletDim))
+                }
+            }
+        }
+
+        // Older thoughts sharing concepts with this one
+        if (related.isNotEmpty()) item {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("YOU'VE THOUGHT ABOUT THIS BEFORE", style = NoesisMicro.copy(color = NoesisVioletDim))
+                related.forEach { r ->
+                    Text(
+                        r.displayId + "  " + r.content.lineSequence().first().take(70),
+                        style = NoesisMicro.copy(color = NoesisIvory), maxLines = 2,
+                        modifier = Modifier.fillMaxWidth().border(Dp(0.5f), BorderLight).clickable { onOpenRelated(r.entryNumber) }.padding(10.dp)
+                    )
                 }
             }
         }

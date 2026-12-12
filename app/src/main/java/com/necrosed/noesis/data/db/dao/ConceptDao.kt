@@ -146,6 +146,51 @@ interface ConceptDao {
     """)
     suspend fun updateSurfaceForms(conceptNumber: Int, forms: String, now: Long = System.currentTimeMillis())
 
+    @Query("SELECT * FROM concept_entry_relations")
+    suspend fun getAllRelations(): List<ConceptEntryRelationEntity>
+
+    // ─── GRAPH ──────────────────────────────────────────────────
+    // Shared-entry counts for pairs among the given concepts (only active entries)
+    @Query("""
+        SELECT r1.concept_number AS a, r2.concept_number AS b, COUNT(*) AS n
+        FROM concept_entry_relations r1
+        JOIN concept_entry_relations r2 ON r1.entry_number = r2.entry_number AND r1.concept_number < r2.concept_number
+        JOIN entries e ON e.entry_number = r1.entry_number AND e.status = 'ACTIVE'
+        WHERE r1.concept_number IN (:ids) AND r2.concept_number IN (:ids)
+        GROUP BY r1.concept_number, r2.concept_number
+    """)
+    suspend fun getCoOccurrences(ids: List<Int>): List<CoEdge>
+
+    // ─── USER EDITS ─────────────────────────────────────────────
+
+    @Query("UPDATE concepts SET label = :label, last_updated_at = :now WHERE concept_number = :n")
+    suspend fun updateLabel(n: Int, label: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE concepts SET description = :d, last_updated_at = :now WHERE concept_number = :n")
+    suspend fun updateDescription(n: Int, d: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE concepts SET stem = :stem, surface_forms = :forms, aliases = :aliases, last_updated_at = :now WHERE concept_number = :n")
+    suspend fun updateMatching(n: Int, stem: String, forms: String, aliases: String, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM concepts WHERE concept_number = :n")
+    suspend fun deleteConcept(n: Int)
+
+    @Query("DELETE FROM concept_entry_relations WHERE concept_number = :n")
+    suspend fun deleteRelationsForConcept(n: Int)
+
+    @Query("DELETE FROM concept_entry_relations WHERE concept_number = :c AND entry_number = :e")
+    suspend fun deleteRelation(c: Int, e: Int)
+
+    // Moves links to another concept; links that would duplicate an existing one are skipped (then removed by deleteRelationsForConcept)
+    @Query("UPDATE OR IGNORE concept_entry_relations SET concept_number = :to WHERE concept_number = :from")
+    suspend fun moveRelations(from: Int, to: Int)
+
+    @Query("SELECT observed_at FROM concept_entry_relations WHERE concept_number = :n")
+    suspend fun getObservationTimes(n: Int): List<Long>
+
+    @Query("SELECT COUNT(*) FROM concepts WHERE LOWER(label) = LOWER(:label)")
+    suspend fun countByLabel(label: String): Int
+
     // ─── STATS FOR WIDGET ───────────────────────────────────────
 
     @Query("""
@@ -164,3 +209,5 @@ interface ConceptDao {
     """)
     suspend fun getObservationCountInWindow(conceptNumber: Int, windowStart: Long): Int
 }
+
+data class CoEdge(val a: Int, val b: Int, val n: Int)
